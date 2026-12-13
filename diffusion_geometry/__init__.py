@@ -17,10 +17,14 @@ from .tensors import (
     Tensor02Space,
     Tensor02SymSpace,
 )
+from .maps import IndexMap
+from .core.diffusion.sparse_walk import SparseWalk
 from .operators import LinearOperator, BilinearOperator
 
 __all__ = [
     "DiffusionGeometry",
+    "IndexMap",
+    "SparseWalk",
     "DiffusionGeometryCache",
     "MarkovTriple",
     "ImmersedMarkovTriple",

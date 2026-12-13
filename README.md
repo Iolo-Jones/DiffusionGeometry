@@ -86,3 +86,41 @@ If you use this software in your research, please cite:
   year={2024}
 }
 ```
+
+## A measurement on a path
+
+Suppose a sensor reports the same value at the first two vertices of a path.
+An index map describes which sensor each vertex reads. Its pullback repeats
+a reading, while its fibre average combines measurements at vertices that
+share a sensor.
+
+```python
+import numpy as np
+from scipy.sparse import csr_matrix
+from diffusion_geometry import DiffusionGeometry, Function, IndexMap, SparseWalk
+
+edges = np.array([[0, 1, 1, 2], [1, 0, 2, 1]])
+path = DiffusionGeometry.from_edges(edges)
+sensors = DiffusionGeometry.from_edges(np.array([[0, 1], [1, 0]]))
+mapping = IndexMap(path, sensors, [0, 0, 1])
+values = mapping.pullback([4., 7.])
+np.testing.assert_allclose(values, [4., 4., 7.])
+np.testing.assert_allclose(mapping.fibre_average(values), [4., 7.])
+
+# At the middle vertex a random step changes the reading by 0 or 3.
+adjacency = csr_matrix([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
+walk = SparseWalk(adjacency, adjacency=True)
+np.testing.assert_allclose(walk.gamma(values, values, rows=[1]), [2.25])
+
+# Fit the same observations with two different Gram solvers.
+fit = Function.from_pointwise_basis(values, path, method="cutoff", cutoff=1e-5)
+ridge = Function.from_pointwise_basis(values, path, method="tikhonov", alpha=0.01)
+np.testing.assert_allclose(fit.to_pointwise_basis(), values)
+```
+
+The sparse calculation uses half the expected squared increment. It needs
+only a row of the transition matrix and the readings on its neighbourhood.
+The map and walk accept arrays with the point axis first. Function fitting
+accepts batches with the point axis last. Cutoff discards weakly represented
+directions, while Tikhonov shrinks fitted coefficients. Neither option
+changes the walk.
