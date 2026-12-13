@@ -211,7 +211,7 @@ def test_from_graph_kernel_respects_n_coefficients():
     assert dg.n_coefficients == 3
 
 
-def test_from_graph_kernel_default_measure_uses_degree_weights():
+def test_from_graph_kernel_legacy_measure_uses_degree_weights():
     n = 4
     edge_index = np.array(
         [
@@ -226,6 +226,7 @@ def test_from_graph_kernel_default_measure_uses_degree_weights():
         edge_index=edge_index,
         kernel=kernel,
         immersion_coords=immersion_coords,
+        measure="legacy",
     )
 
     expected = np.bincount(edge_index[0], weights=kernel, minlength=n)

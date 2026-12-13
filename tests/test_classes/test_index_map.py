@@ -101,6 +101,7 @@ def test_value_shape():
 
 @pytest.mark.parametrize("weight", [-1, np.inf, np.nan])
 def test_invalid_measure(weight):
-    x = geometry(1, weight)
+    x = geometry(1, 1)
+    x.measure[1] = weight  # Simulate invalid weights after construction.
     with pytest.raises(ValueError, match="weight"):
         IndexMap(x, x, [0, 1]).pushforward_measure()

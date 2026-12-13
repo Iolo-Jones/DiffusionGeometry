@@ -9,14 +9,14 @@ def test_from_edges_cycle_graph():
 
     # Degrees should be 1 for all
     # Kernel weights should be 1.0 for each edge
-    # Mu should be 1.0 for all
+    # Each vertex has mass 1/3
 
     dg = DiffusionGeometry.from_edges(edge_index)
 
     print("Successfully instantiated DG object.")
 
     assert dg.n == 3
-    assert np.allclose(dg.measure, np.ones(3))
+    assert np.allclose(dg.measure, np.ones(3) / 3)
 
     # Check immersion coords default to eye(3)
     assert np.allclose(dg.immersion_coords, np.eye(3))
@@ -45,7 +45,7 @@ def test_from_edges_custom_embedding():
 
     assert dg.n == 2
     assert np.allclose(dg.immersion_coords, coords)
-    assert np.allclose(dg.measure, np.ones(2))  # degrees are 1
+    assert np.allclose(dg.measure, np.ones(2) / 2)
 
 
 def test_from_edges_weighted_degree():
@@ -61,7 +61,7 @@ def test_from_edges_weighted_degree():
 
     edge_index = np.array([[0, 0, 1, 2], [1, 2, 2, 0]])
 
-    dg = DiffusionGeometry.from_edges(edge_index)
+    dg = DiffusionGeometry.from_edges(edge_index, measure="legacy")
 
     expected_measure = np.array([1.0, 1.0, 2.0])
     print("Measure:", dg.measure)
