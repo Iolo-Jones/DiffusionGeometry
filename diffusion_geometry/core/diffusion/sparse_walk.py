@@ -58,6 +58,62 @@ class SparseWalk:
             raise ValueError("Expected a finite positive bandwidth per vertex")
         self._rho = rho
 
+    def _rows(self, rows):
+        n = self._p.shape[0]
+        if rows is None:
+            return np.arange(n)
+        rows = np.asarray(rows)
+        if rows.ndim != 1 or (rows.size and rows.dtype.kind not in "iu"):
+            raise ValueError("Expected a one-dimensional sequence of vertex indices")
+        if np.any(rows < 0) or np.any(rows >= n):
+            raise ValueError("Vertex index out of range")
+        return rows.astype(np.intp, copy=False)
+
+    def edge_rates(self):
+        """Return a CSR copy of the off-diagonal weights in uncentred Gamma."""
+        rates = self._p.copy()
+        rates.data /= np.repeat(2 * self._rho, np.diff(rates.indptr))
+        rates.setdiag(0)
+        rates.eliminate_zeros()
+        return rates
+
+    def generator(self, f, *, rows=None):
+        """Apply L = (P - I) / rho to a scalar function on the vertices."""
+        values = np.asarray(f)
+        if values.shape != self._rho.shape:
+            raise ValueError("Expected one scalar per vertex")
+        rows = self._rows(rows)
+        return (self._p[rows] @ values - values[rows]) / self._rho[rows]
+
+    def gamma2(self, f, h=None, *, rows=None):
+        """Iterated uncentred pairing for scalar functions on a two-step neighbourhood.
+
+        Computes (L Gamma(f,h) - Gamma(Lf,h) - Gamma(f,Lh)) / 2.
+        Omitting h gives the quadratic form. No curvature bound is assumed.
+        """
+        f = np.asarray(f)
+        h = f if h is None else np.asarray(h)
+        if f.shape != self._rho.shape or h.shape != self._rho.shape:
+            raise ValueError("Expected one scalar per vertex")
+        rows = self._rows(rows)
+        # Lf, Lh and Gamma are needed only at these centres and their neighbours.
+        walk = self._p[rows]
+        local = np.union1d(rows, walk.indices)
+        centres = np.searchsorted(local, rows)
+        walk = walk[:, local]
+        lf = self.generator(f, rows=local)
+        lh = lf if h is f else self.generator(h, rows=local)
+        pairing = self.gamma(f, h, rows=local)
+        result = walk @ pairing - pairing[centres]
+        for k, i in enumerate(centres):
+            sl = slice(walk.indptr[k], walk.indptr[k + 1])
+            j = walk.indices[sl]
+            dx = f[local[j]] - f[local[i]].astype(lf.dtype)
+            dy = h[local[j]] - h[local[i]].astype(lh.dtype)
+            cross = (lf[j] - lf[i]) * dy + dx * (lh[j] - lh[i])
+            result[k] -= (walk.data[sl] @ cross) / 2
+        return result / (2 * self._rho[rows])
+
     def gamma(self, f, h, *, rows=None, use_mean_centres=False):
         """Pair increments about the current vertex or the neighbourhood mean.
 
@@ -72,14 +128,7 @@ class SparseWalk:
         f, h = np.asarray(f), np.asarray(h)
         if f.shape[:1] != (n,) or h.shape[:1] != (n,):
             raise ValueError("Both functions need one value per vertex")
-        if rows is None:
-            rows = range(n)
-        else:
-            rows = np.asarray(rows)
-            if rows.ndim != 1 or (rows.size and rows.dtype.kind not in "iu"):
-                raise ValueError("Expected a one-dimensional sequence of vertex indices")
-            if np.any(rows < 0) or np.any(rows >= n):
-                raise ValueError("Vertex index out of range")
+        rows = self._rows(rows)
 
         dtype = np.result_type(f.dtype, h.dtype, float)
         shape = f.shape[1:] + h.shape[1:]
