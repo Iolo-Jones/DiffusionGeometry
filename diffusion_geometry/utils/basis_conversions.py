@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
+from diffusion_geometry.utils.gram import solve_gram
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -19,7 +20,8 @@ if TYPE_CHECKING:
 
 
 def _from_pointwise_basis(
-    data: np.ndarray, space: "BaseTensorSpace", basis_count: int | None = None
+    data: np.ndarray, space: "BaseTensorSpace", basis_count: int | None = None,
+    *, method="cutoff", cutoff=None, alpha=None,
 ) -> np.ndarray:
     """
     Change coefficients from pointwise basis to function basis.
@@ -61,19 +63,26 @@ def _from_pointwise_basis(
         data_flat,
     )  # (batch, basis_count, components)
 
-    # Solve the weak formulation to get coefficients. If the function basis
-    # is orthonormal, we can skip the Gram matrix inversion step.
-    if space.dg.function_space._is_orthonormal:
+    functions = space.dg.function_space
+    if method == "cutoff" and cutoff is None and alpha is None and (
+        basis_count == functions.dim or functions._is_orthonormal
+    ):
+        # Reuse the cached full-space solve for the default projection.
         coeffs_flat = coeffs_flat_weak
+        if not functions._is_orthonormal:
+            coeffs_flat = functions.gram_inv @ coeffs_flat_weak
     else:
-        # Note: we use the full Gram inverse because eigenfunctions for Functions
-        # may overlap in terms of dependencies even if n_coefficients is smaller
-        # than n_function_basis. Slicing is valid as n_coefficients is leading.
-        coeffs_flat = contract(
-            "si,biI->bsI",
-            space.dg.function_space.gram_inv[:basis_count, :basis_count],
-            coeffs_flat_weak,
-        )
+        # Restrict before solving. A block of the inverse generally gives
+        # different coefficients from the inverse of the restricted Gram.
+        if method == "cutoff" and cutoff is None:
+            cutoff = space.dg.rcond
+        coeffs_flat = solve_gram(
+            functions.gram[:basis_count, :basis_count],
+            coeffs_flat_weak.swapaxes(-1, -2),
+            method=method,
+            cutoff=cutoff,
+            alpha=alpha,
+        ).swapaxes(-1, -2)
     coeffs = coeffs_flat.reshape(batch_shape + (basis_count * components,))
     return coeffs
 

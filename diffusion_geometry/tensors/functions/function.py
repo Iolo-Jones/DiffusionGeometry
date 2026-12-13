@@ -74,7 +74,8 @@ class Function(Tensor):
 
     @classmethod
     def from_pointwise_basis(
-        cls, data: np.ndarray, dg: "DiffusionGeometry"
+        cls, data: np.ndarray, dg: "DiffusionGeometry",
+        *, method="cutoff", cutoff=None, alpha=None,
     ) -> "Function":
         """
         Create function from pointwise values at sample points.
@@ -85,6 +86,13 @@ class Function(Tensor):
             Function values with shape (..., n) where n is the number of points.
         dg : DiffusionGeometry
             The diffusion geometry instance.
+
+        method : {"cutoff", "tikhonov", "direct"}
+            Gram solve for this fit. Does not change the geometry or smoothing.
+        cutoff : float, optional
+            Absolute cutoff for the cutoff method. Defaults to dg.rcond.
+        alpha : float, optional
+            Positive ridge penalty required for the Tikhonov method.
 
         Returns
         -------
@@ -101,7 +109,8 @@ class Function(Tensor):
         # So we add a dummy component dimension.
         data_expanded = data[..., np.newaxis]
         coeffs = _from_pointwise_basis(
-            data_expanded, dg.function_space, basis_count=dg.n_function_basis
+            data_expanded, dg.function_space, basis_count=dg.n_function_basis,
+            method=method, cutoff=cutoff, alpha=alpha,
         )
 
         return dg.function_space.wrap(coeffs)
