@@ -12,11 +12,12 @@ from diffusion_geometry.core import (
     knn_graph,
     markov_chain,
     ImmersedMarkovTriple,
-    regularise_bandlimit,
     regularise_diffusion,
     SymmetricKernelConstructor,
 )
 
+from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
+from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
 from diffusion_geometry import operators, tensors
 
 from diffusion_geometry.utils.batch_utils import compatible_batches
@@ -34,6 +35,11 @@ class DiffusionGeometry:
     eigenvalues), the Dirichlet energy E(φ_i) increases with i. Restricting to
     the first n_coefficients allows for a low-rank approximation of the
     geometric structures.
+
+    All from_* constructors integrate with weight 1/n per point by default.
+    Set measure="legacy" for the previous constructor-specific weights or pass
+    an array of nonnegative weights to preserve its scale. These weights are
+    independent of the transition probabilities used for local averages.
     """
 
     def __init__(
@@ -137,7 +143,8 @@ class DiffusionGeometry:
             - regularisation_method (str, default="diffusion"): Method for regularisation
               ('diffusion', 'bandlimit', or 'none').
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "legacy" for normalised symmetric
+              kernel degrees, or an array of integration weights.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering for CDC.
         """
@@ -167,9 +174,7 @@ class DiffusionGeometry:
 
         # Define regularisation
         if regularisation_method == "bandlimit":
-            regularise = partial(
-                regularise_bandlimit, u=function_basis, measure=measure
-            )
+            regularise = bandlimit_projection(function_basis, measure)
         elif regularisation_method == "diffusion":
             regularise = partial(
                 regularise_diffusion, kernel=kernel, nbr_indices=nbr_indices
@@ -239,7 +244,8 @@ class DiffusionGeometry:
             - knn_bandwidth (int, default=8): Number of neighbours for bandwidth estimation.
             - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "legacy" for normalised symmetric
+              kernel degrees, or an array of integration weights.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
@@ -287,7 +293,8 @@ class DiffusionGeometry:
             - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
             - regularisation_method (str, default='diffusion'): Regularisation method.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "legacy" for normalised symmetric
+              kernel degrees, or an array of integration weights.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
@@ -363,7 +370,8 @@ class DiffusionGeometry:
             Additional configuration parameters:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - mu (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "legacy" for normalised source
+              weight sums, or an array of integration weights.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=False): Whether to use mean centering.
         """
@@ -376,9 +384,12 @@ class DiffusionGeometry:
         use_mean_centres = kwargs.get("use_mean_centres", False)
 
         n = immersion_coords.shape[0]
-        if measure is None:
-            measure = np.bincount(edge_index[0], weights=kernel, minlength=n)
-            measure = measure / measure.sum()
+        if isinstance(measure, str) and measure == "legacy":
+            weights = np.bincount(edge_index[0], weights=kernel, minlength=n)
+            if weights.sum() <= 0:
+                raise ValueError("Legacy graph measure requires positive total mass.")
+            measure = weights / weights.sum()
+        measure = integration_weights(n, measure)
         if function_basis is None:
             function_basis = np.eye(n)
 
@@ -415,7 +426,8 @@ class DiffusionGeometry:
         Construct from a graph defined by edge indices with uniform weights.
 
         The diffusion kernel is defined as w_{ji} = 1/d(i) where d(i) is the in-degree of i.
-        The stationary measure mu is set to the in-degrees d(i).
+        Integration uses uniform probability unless measure="legacy" requests
+        raw in-degrees or an explicit array supplies the weights.
 
         Parameters
         ----------
@@ -448,9 +460,9 @@ class DiffusionGeometry:
         # Note: edges pointing to nodes with degree 0 is impossible if they appear in target_indices
         edge_weights = 1.0 / degrees[target_indices]
 
-        # Set measure to degrees
-        measure = degrees.astype(float)
-        kwargs["measure"] = measure
+        measure = kwargs.get("measure")
+        if isinstance(measure, str) and measure == "legacy":
+            kwargs["measure"] = degrees
 
         return cls.from_graph_kernel(
             edge_index=edge_index,

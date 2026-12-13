@@ -1,4 +1,4 @@
-from typing import Optional, Literal, Tuple, Callable
+from typing import Optional, Tuple, Callable
 import numpy as np
 
 from .diffusion_process import (
@@ -6,7 +6,24 @@ from .diffusion_process import (
     compute_eigenfunction_basis,
 )
 
-# from diffusion_geometry.src import diffusion_process, carre_du_champ
+
+def integration_weights(n, measure):
+    """Use uniform probability by default and preserve explicit mass and null sets."""
+    if n == 0:
+        raise ValueError("A measure needs at least one point.")
+    if measure is None or (isinstance(measure, str) and measure == "uniform"):
+        return np.full(n, 1.0 / n)
+    weights = np.asarray(measure)
+    if (
+        weights.shape != (n,)
+        or weights.dtype.kind not in "iuf"
+        or not np.isfinite(weights).all()
+        or np.any(weights < 0)
+    ):
+        raise ValueError(
+            "Expected measure='uniform', 'legacy', or one finite nonnegative weight per point."
+        )
+    return weights.astype(float, copy=True)
 
 
 class SymmetricKernelConstructor:
@@ -14,7 +31,7 @@ class SymmetricKernelConstructor:
     Resolves graph geometric data (kernel, bandwidths, indices) by filling in missing values
     using a symmetric kernel.
 
-    resolve_measure: if μ is not given, we use the stationary distribution of the Markov chain.
+    resolve_measure: integration defaults to uniform probability on the sample.
     resolve_function_basis: if {φ_i} is not given, we compute the first n_function_basis
         coefficient functions of the Markov chain.
     resolve_immersion: if immersion_coords is not given, we compute them by regularising data_matrix.
@@ -25,8 +42,6 @@ class SymmetricKernelConstructor:
         nbr_indices: np.ndarray,
         kernel: np.ndarray,
     ):
-        self.nbr_indices = np.asarray(nbr_indices)
-        self.kernel = np.asarray(kernel)
         self.nbr_indices = np.asarray(nbr_indices)
         self.kernel = np.asarray(kernel)
 
@@ -45,15 +60,15 @@ class SymmetricKernelConstructor:
             )
         return self._K_sym, self._row_sums
 
-    def resolve_measure(self, mu: Optional[np.ndarray] = None) -> np.ndarray:
-        """
-        Resolves the invariant measure mu.
-        If mu is not given, we use the stationary distribution of the Markov chain.
-        """
-        if mu is None:
-            K_sym, row_sums = self.symmetric_kernel_data
-            mu = row_sums / row_sums.sum()
-        return np.asarray(mu)
+    def resolve_measure(self, mu=None) -> np.ndarray:
+        """Use normalised symmetric kernel degrees only for the legacy policy."""
+        if isinstance(mu, str) and mu == "legacy":
+            _, row_sums = self.symmetric_kernel_data
+            total = row_sums.sum()
+            if total <= 0:
+                raise ValueError("Legacy kernel measure requires positive total mass.")
+            mu = row_sums / total
+        return integration_weights(self.kernel.shape[0], mu)
 
     def resolve_function_basis(
         self, n_function_basis: int, function_basis: Optional[np.ndarray] = None

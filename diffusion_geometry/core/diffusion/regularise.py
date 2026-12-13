@@ -1,3 +1,5 @@
+from functools import partial
+
 import numpy as np
 
 
@@ -32,34 +34,37 @@ def regularise_diffusion(
     return x_reg_flat.reshape(x.shape)
 
 
+def _bandlimit_basis(u: np.ndarray, measure: np.ndarray) -> np.ndarray:
+    """Choose a weighted orthonormal basis for the same space of signals."""
+    gram = u.conj().T @ (measure[:, None] * u)
+    if np.allclose(gram, np.eye(u.shape[1]), atol=1e-12, rtol=1e-12):
+        return u
+
+    # Drop only numerical dependencies. Scaling the whole measure leaves
+    # the projection unchanged, independently of any fit regularisation.
+    _, singular, vh = np.linalg.svd(np.sqrt(measure)[:, None] * u, full_matrices=False)
+    tol = max(u.shape) * np.finfo(singular.dtype).eps * singular.max(initial=0)
+    keep = singular > tol
+    return (u @ vh[keep].conj().T) / singular[keep]
+
+
+def _project(x, *, basis, measure):
+    x_flat = x.reshape(basis.shape[0], -1)
+    coeffs = basis.conj().T @ (measure[:, None] * x_flat)
+    return (basis @ coeffs).reshape(x.shape)
+
+
+def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
+    """Prepare a weighted projection once for repeated smoothing calls."""
+    return partial(_project, basis=_bandlimit_basis(u, measure), measure=measure)
+
+
 def regularise_bandlimit(
     x: np.ndarray, u: np.ndarray, measure: np.ndarray
 ) -> np.ndarray:
+    """Project a signal (n, ...) onto the columns of u in the given measure.
+
+    The columns may be nonorthogonal or redundant. For W = diag(measure),
+    the projection is U (U* W U)⁺ U* W, applied to each signal independently.
     """
-    Regularise x by projecting onto the first n_coefficients coefficient functions.
-
-    Parameters
-    ----------
-    x : array
-        Input signal.
-        Shape: [n, ...]
-    u : array
-        Coefficient functions φ_i.
-        Shape: [n, n0]
-    measure : array
-        Measure μ.
-        Shape: [n]
-
-    Returns
-    -------
-    x_reg : array
-        Bandlimited signal.
-        Shape: [n, ...]
-    """
-    x_flat = x.reshape(u.shape[0], -1)
-    # coeffs = ⟨u, x⟩_measure = u.T @ (measure * x)
-    coeffs = u.conj().T @ (measure[:, None] * x_flat)
-    # x_reg = u @ coeffs
-    x_reg_flat = u @ coeffs
-
-    return x_reg_flat.reshape(x.shape)
+    return bandlimit_projection(u, measure)(x)
