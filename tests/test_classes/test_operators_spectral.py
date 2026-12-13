@@ -291,3 +291,76 @@ def test_solver_nonconvergence_does_not_return_partial_modes(monkeypatch):
     op = _weak_on_points(np.ones(20), np.eye(20))
     with pytest.raises(RuntimeError, match="failed to converge"):
         op.spectrum(method="shift_invert", shift=0.1, k=2)
+
+
+def test_harmonic_projection_uses_mass_and_preserves_batches():
+    op = _weak_on_points([1, 3], np.array([[1, -1], [-1, 1]]))
+    project = op.harmonic_projection(tol=1e-10)
+    assert isinstance(project, LinearOperator)
+    np.testing.assert_allclose(project.matrix, [[0.25, 0.75], [0.25, 0.75]])
+    np.testing.assert_allclose(project.matrix @ project.matrix, project.matrix)
+    np.testing.assert_allclose(project.weak, project.weak.T)
+    batch = op.domain.wrap(np.arange(12.0).reshape(2, 3, 2))
+    expected = np.average(batch.coeffs, axis=-1, weights=[1, 3])
+    np.testing.assert_allclose(project(batch).coeffs, np.stack([expected, expected], axis=-1))
+
+
+def test_heat_flow_semigroup_and_equilibrium():
+    op = _weak_on_points([1, 3], np.array([[1, -1], [-1, 1]]))
+    project = op.harmonic_projection(tol=1e-10)
+    np.testing.assert_allclose(op.heat_flow(0).matrix, np.eye(2), atol=1e-12)
+    np.testing.assert_allclose(
+        (op.heat_flow(0.25) @ op.heat_flow(0.5)).matrix, op.heat_flow(0.75).matrix
+    )
+    np.testing.assert_allclose(op.heat_flow(100).matrix, project.matrix)
+    # [3, -1] has zero weighted mean and eigenvalue 4/3.
+    x = op.domain.wrap(np.array([3.0, -1.0]))
+    np.testing.assert_allclose(op.heat_flow(0.75)(x).coeffs, x.coeffs / np.e)
+
+
+def test_harmonic_threshold_does_not_change_heat_or_gram_cutoff():
+    op = _weak_on_points([1, 1, 1e-8], np.diag([0, 0.5, 0]))
+    np.testing.assert_allclose(op.harmonic_projection(tol=0.25).matrix, np.diag([1, 0, 0]))
+    np.testing.assert_allclose(op.harmonic_projection(tol=0.5).matrix, np.diag([1, 1, 0]))
+    np.testing.assert_allclose(op.heat_flow(2).matrix, np.diag([1, 1 / np.e, 0]))
+    with pytest.raises(TypeError):
+        op.harmonic_projection()
+
+
+@pytest.mark.parametrize("value", [-1, np.inf, np.nan, True, 1j])
+def test_spectral_action_parameters(value):
+    op = _weak_on_points([1, 1], np.eye(2))
+    with pytest.raises(ValueError):
+        op.heat_flow(value)
+    with pytest.raises(ValueError):
+        op.harmonic_projection(tol=value)
+
+
+def test_spectral_action_checks_and_reuses_full_spectrum(monkeypatch):
+    from scipy import linalg
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unnecessary factorisation")
+
+    op = _weak_on_points([1, 1], np.eye(2))
+    monkeypatch.setattr(linalg, "cho_factor", unexpected)
+    op.heat_flow(1)
+    monkeypatch.setattr(linalg, "eigh", unexpected)
+    op.heat_flow(2)
+    op.harmonic_projection(tol=0.5)
+
+
+def test_spectral_actions_require_well_defined_nonnegative_energy():
+    op = _weak_on_points([1, 1], np.eye(2))
+    other = _weak_on_points([1, 1], np.eye(2))
+    invalid = [
+        LinearOperator(op.domain, other.domain, weak_matrix=np.eye(2)),
+        _weak_on_points([1, 1], np.diag([-1, 1])),
+        _weak_on_points([1, 1], np.eye(2), trials=np.ones((2, 2))),
+        _weak_on_points([1, 1], np.array([[0, 1], [0, 0]])),
+    ]
+    for energy in invalid:
+        with pytest.raises(ValueError):
+            energy.heat_flow(1)
+        with pytest.raises(ValueError):
+            energy.harmonic_projection(tol=0.1)
