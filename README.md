@@ -30,62 +30,35 @@ pip install -e .
 
 ## Quick Start
 
-Compute the gradient of a function on a noisy point cloud:
+Estimate the gradient of height on a sampled circle. A point has weight
+1/n in integrals by default. See [the migration notes](CHANGELOG.md)
+for the previous convention and an example where the spectrum changes.
 
 ```python
 import numpy as np
-import diffusion_geometry as dg
+from diffusion_geometry import DiffusionGeometry
 
-# 1. Load Data (e.g., a noisy torus)
-# shape: (n_points, 3)
-points = np.load("torus_points.npy")
-values = points[:, 2]  # Scalar signal (e.g., height)
-
-# 2. Initialize Geometry
-model = dg.DiffusionGeometry.from_point_cloud(points)
-
-# 3. Create a Function
-f = model.function(values)
-
-# 4. Compute Calculus Operations
-grad_f = f.grad()            # Returns a VectorField
-laplacian_f = f.laplacian()  # Returns a Function
-
-# 5. Spectra of geometric Laplacians (on 1-forms / vector fields)
-hodge_eigenvalues, hodge_eigenvectors = model.laplacian(1).spectrum()
-
-connection_laplacian = model.levi_civita.adjoint @ model.levi_civita
-connection_eigenvalues, connection_eigenvectors = connection_laplacian.spectrum()
+t = np.arange(64) * (2 * np.pi / 64)
+points = np.column_stack((np.cos(t), np.sin(t)))
+model = DiffusionGeometry.from_point_cloud(
+    points, knn_kernel=11, n_function_basis=21, fixed_bandwidth=0.25
+)
+height = model.function(points[:, 1])
+gradient = height.grad()
+laplacian = model.laplacian(0)
+values, modes, info = laplacian.spectrum(
+    method="shift_invert", shift=0.1, k=3, return_info=True
+)
+print(values, info["projected_residual"])
 ```
 
-<!-- ## Core Concepts
-
-The core idea is to avoid the "Manifold Hypothesis" and instead use the **Carré du Champ** operator ($\Gamma$) derived from a diffusion process.
-
-1. **Heat Kernel**: We construct a graph where edges represent the probability of heat diffusion between points.
-2. **Markov Chain**: This graph defines a random walk (Markov chain) on the data.
-3. **Carré du Champ**: We use the covariance of the random walk to estimate the local geometry (metric).
-4. **Calculus**: All geometric objects (gradients, curvature, topology) are computed statistically from this operator. -->
-
-## Reference
-
-If you use this software in your research, please cite:
-
-```bibtex
-@article{jones2026computing,
-  title={Computing Diffusion Geometry},
-  author={Jones, Iolo and Lanners, David},
-  journal={arXiv preprint arXiv:2602.06006},
-  year={2026}
-}
-
-@article{jones2024diffusion,
-  title={Diffusion Geometry},
-  author={Jones, Iolo},
-  journal={arXiv preprint arXiv:2405.10858},
-  year={2024}
-}
-```
+The positive shift makes a solve possible even when constants have zero
+energy. It is removed from the reported eigenvalues. Reuse
+`laplacian.shifted_resolvent(shift=0.1)` to solve several right sides.
+The default `spectrum()` still returns the full direct spectrum on the
+retained trials. The shifted method checks that energy vanishes on null
+trials. If this fails, a direct calculation depends on which representatives
+you keep. Tiny or nearly complete shifted spectra use dense diagonalisation.
 
 ## A measurement on a path
 
@@ -123,4 +96,26 @@ only a row of the transition matrix and the readings on its neighbourhood.
 The map and walk accept arrays with the point axis first. Function fitting
 accepts batches with the point axis last. Cutoff discards weakly represented
 directions, while Tikhonov shrinks fitted coefficients. Neither option
-changes the walk.
+changes the walk. The walk also supplies `generator(f)` and
+`gamma2(f, rows=[1])` for scalar functions. The latter uses two steps
+from the chosen vertices.
+
+## Reference
+
+If you use this software in your research, please cite:
+
+```bibtex
+@article{jones2026computing,
+  title={Computing Diffusion Geometry},
+  author={Jones, Iolo and Lanners, David},
+  journal={arXiv preprint arXiv:2602.06006},
+  year={2026}
+}
+
+@article{jones2024diffusion,
+  title={Diffusion Geometry},
+  author={Jones, Iolo},
+  journal={arXiv preprint arXiv:2405.10858},
+  year={2024}
+}
+```
