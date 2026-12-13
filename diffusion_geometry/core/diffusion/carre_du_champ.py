@@ -131,71 +131,37 @@ def carre_du_champ_graph(
         carré du champ (covariance) field.
         Shape: [n, f_shape, h_shape]
     """
-    # Unlike the kNN version which uses a specialised einsum contraction to avoid
-    # memory explosion, this graph version must explicitly compute the outer product
-    # per edge ([E, D, D]) before aggregating.
-
+    src, tgt = edge_index
+    weights = np.asarray(diffusion_kernel)
+    # Promote integer observations before subtracting or averaging.
+    dtype = np.result_type(f.dtype, h.dtype, weights.dtype, np.float32)
     n = f.shape[0]
-    num_edges = diffusion_kernel.shape[0]
-    f_shape = f.shape[1:]
-    h_shape = h.shape[1:]
+    x = f.astype(dtype, copy=False).reshape(n, -1)
+    y = h.astype(dtype, copy=False).reshape(n, -1)
 
-    # Flatten f and h to 2D
-    f_flat = f.reshape(n, -1)  # [n, f_flat]
-    h_flat = h.reshape(n, -1)  # [n, h_flat]
+    def centres(values):
+        if not use_mean_centres:
+            return values
+        means = np.zeros_like(values)
+        np.add.at(means, tgt, weights[:, None] * values[src])
+        return means
 
-    # Unpack edges (j -> i)
-    src, tgt = edge_index[0], edge_index[1]
+    cx, cy = centres(x), centres(y)
+    result = np.zeros((n, x.shape[1], y.shape[1]), dtype=dtype)
+    # Bound temporary edge products to roughly 4 MiB per block. The returned
+    # field still needs space for one product per vertex.
+    bytes_per_product = dtype.itemsize * x.shape[1] * y.shape[1]
+    block = max(1, (4 * 1024**2) // max(1, bytes_per_product))
+    for start in range(0, len(weights), block):
+        sl = slice(start, start + block)
+        i, j = tgt[sl], src[sl]
+        dx = x[j] - cx[i]
+        dy = y[j] - cy[i]
+        dx *= weights[sl, None]
+        np.add.at(result, i, dx[:, :, None] * dy[:, None, :])
 
-    # Get neighbour values
-    nbrs_f = f_flat[src]  # [num_edges, f_flat]
-    nbrs_h = h_flat[src]  # [num_edges, h_flat]
-
-    if use_mean_centres:
-        # Compute local means E_i[f] and E_i[h] via scatter add
-        # We assume diffusion_kernel contains the weights w_{ji}
-        w_f = nbrs_f * diffusion_kernel[:, None]
-        w_h = nbrs_h * diffusion_kernel[:, None]
-
-        means_f = np.zeros_like(f_flat)
-        np.add.at(means_f, tgt, w_f)  # [n, f_flat]
-
-        means_h = np.zeros_like(h_flat)
-        np.add.at(means_h, tgt, w_h)  # [n, h_flat]
-
-        # Differences (f_j - E_i[f]) and (h_j - E_i[h])
-        # We gather the computed means back to the edges to subtract
-        diff_f = nbrs_f - means_f[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - means_h[tgt]  # [num_edges, h_flat]
-    else:
-        # Differences (f_j - f_i) and (h_j - h_i)
-        diff_f = nbrs_f - f_flat[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - h_flat[tgt]  # [num_edges, h_flat]
-
-    # Covariance Cov(f_i, h_j): [n, f_flat, h_flat]
-    # We calculate the weighted outer product per edge: w_e * (diff_f * diff_h^T)
-    # Shape: [num_edges, f_flat, 1] * [num_edges, 1, h_flat] * [num_edges, 1, 1]
-    terms = (diff_f[:, :, None] * diff_h[:, None, :]) * \
-        diffusion_kernel[:, None, None]
-
-    # Flatten the feature dimensions to aggregate efficiently: [num_edges, f_flat * h_flat]
-    out_dim = f_flat.shape[1] * h_flat.shape[1]
-    terms_flat = terms.reshape(num_edges, out_dim)
-
-    # Aggregate edges to nodes
-    cdc_flat = np.zeros((n, out_dim), dtype=terms.dtype)
-    np.add.at(cdc_flat, tgt, terms_flat)
-
-    if bandwidths is None:
-        cdc_flat /= 2
-    else:
-        cdc_flat /= (
-            2 * bandwidths[:, None]
-        )  # Note: bandwidths is [n], need [n, 1] for broadcast
-
-    # Reshape result to [n, (f_shape), (h_shape)]
-    result_shape = (n,) + f_shape + h_shape
-    return cdc_flat.reshape(result_shape)
+    result /= 2 if bandwidths is None else 2 * np.asarray(bandwidths)[:, None, None]
+    return result.reshape((n,) + f.shape[1:] + h.shape[1:])
 
 
 def gamma_compound(gamma_coords, k):
