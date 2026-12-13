@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from opt_einsum import contract
 
+from .resolvent import ShiftedResolvent
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -203,14 +204,36 @@ class LinearOperator:
 
         return np.real_if_close(eigvals), eigvecs_coords
 
-    def spectrum(self, *, eigvals_only: bool = False):
+    def shifted_resolvent(self, *, shift: float) -> ShiftedResolvent:
+        """Factor a nonnegative weak energy once for repeated shifted solves.
+
+        Apply the result to tensors from this operator's domain. Directions
+        below the Gram cutoff are projected out. Sparse weak matrices require
+        a diagonal mass matrix.
+        """
+        return ShiftedResolvent(self, shift)
+
+    def spectrum(
+        self, *, eigvals_only: bool = False, method="direct", k=None,
+        shift=None, return_info=False,
+    ):
         """
         Compute the spectrum of the operator if it is an endomorphism.
 
         Parameters
         ----------
         eigvals_only : bool, optional
-            If True, only return the eigenvalues. Default is False.
+            If True, omit the eigenvectors. Default is False.
+        method : {"direct", "shift_invert"}
+            Direct retains the general projected calculation. Shift-invert
+            requires a nonnegative Hermitian weak energy that annihilates
+            the Gram kernel. Tiny or nearly full solves use dense eigh.
+        k : int, optional
+            Number of lowest shift-invert modes. Defaults to all retained modes.
+        shift : float
+            Positive shift required for shift-invert. Removed from the results.
+        return_info : bool
+            For shift-invert, append rank, solver and residual diagnostics.
 
         Returns
         -------
@@ -219,6 +242,14 @@ class LinearOperator:
         eigenvectors : Tensor, optional
             A batched tensor object containing the eigenvectors as its batch.
         """
+        if method == "shift_invert":
+            return self.shifted_resolvent(shift=shift).spectrum(
+                k=k, eigvals_only=eigvals_only, return_info=return_info
+            )
+        if method != "direct":
+            raise ValueError("Expected method='direct' or method='shift_invert'.")
+        if shift is not None or k is not None or return_info:
+            raise ValueError("shift, k and return_info require method='shift_invert'.")
         eigvals, eigvecs_coords = self._spectral_decomposition()
 
         if eigvals_only:
