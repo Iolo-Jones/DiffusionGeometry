@@ -1,10 +1,11 @@
 from functools import cached_property
+from numbers import Real
 from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
 
-from .resolvent import ShiftedResolvent
+from .resolvent import ShiftedResolvent, _CheckedEnergy
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -203,6 +204,42 @@ class LinearOperator:
             eigvecs_coords = eigvecs_coords[:, order]
 
         return np.real_if_close(eigvals), eigvecs_coords
+
+    @cached_property
+    def _energy_modes(self):
+        """Full checked eigensystem and its Gram-weighted analysis matrix."""
+        energy = _CheckedEnergy(self)
+        values, vectors = energy._full_spectrum()
+        modes = energy.basis @ vectors
+        # Roundoff in a zero eigenvalue should never amplify heat.
+        return np.maximum(values, 0), modes, (energy.gram @ modes).conj().T
+
+    def _spectral_action(self, parameter, name, response):
+        if (isinstance(parameter, bool) or not isinstance(parameter, Real)
+                or not np.isfinite(parameter) or parameter < 0):
+            raise ValueError(f"{name} must be finite and nonnegative.")
+        values, modes, analysis = self._energy_modes
+        matrix = (modes * response(values)) @ analysis
+        return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
+
+    def harmonic_projection(self, *, tol: float) -> "LinearOperator":
+        """Project onto retained modes with eigenvalue at most tol.
+
+        Choose this absolute tolerance in a spectral gap above the near-zero
+        cluster. Without a gap the chosen dimension can be unstable and need
+        not count harmonic forms. This uses the full dense spectrum of the
+        checked nonnegative energy, independently of the Gram cutoff.
+        """
+        return self._spectral_action(tol, "tol", lambda values: values <= tol)
+
+    def heat_flow(self, time: float) -> "LinearOperator":
+        """Return exp(-time A) for a nonnegative weak energy A.
+
+        The full retained spectrum is computed densely and shared with
+        harmonic_projection. At time zero this is the Gram-orthogonal
+        projection onto the retained space. Time is finite and nonnegative.
+        """
+        return self._spectral_action(time, "time", lambda values: np.exp(-values * time))
 
     def shifted_resolvent(self, *, shift: float) -> ShiftedResolvent:
         """Factor a nonnegative weak energy once for repeated shifted solves.

@@ -81,21 +81,12 @@ def _check_energy(weak):
         raise ValueError("Weak energy must be positive semidefinite.") from error
 
 
-class ShiftedResolvent:
-    """Reusable action of (A + shift I)⁻¹ on the retained Gram subspace.
+class _CheckedEnergy:
+    """A nonnegative weak form restricted to Gram-orthonormal trials."""
 
-    Q has Gram-orthonormal columns. We factor Q* M Q + shift I once and
-    apply the inverse to Q* G x by solves. No dense inverse is formed.
-    """
-
-    def __init__(self, operator, shift):
+    def __init__(self, operator):
         if operator.domain != operator.codomain:
-            raise ValueError("A resolvent requires an endomorphism.")
-        if isinstance(shift, bool) or not isinstance(shift, Real):
-            raise ValueError("shift must be a positive real number.")
-        if not np.isfinite(shift) or shift <= 0:
-            raise ValueError("shift must be positive and finite.")
-        self.shift = float(shift)
+            raise ValueError("A spectral action requires an endomorphism.")
         self.space = operator.domain
         n = self.space.dim
         gram, weak = self.space.gram, operator.weak
@@ -117,6 +108,27 @@ class ShiftedResolvent:
         reduced = self.basis.conj().T @ self.weak @ self.basis
         self.reduced = (reduced + reduced.conj().T) * 0.5
         self.retained_rank = self.basis.shape[1]
+
+    def _full_spectrum(self):
+        """Dense eigenvalues and eigenvectors in the reduced coordinates."""
+        h = self.reduced
+        return linalg.eigh(h.toarray() if sparse.issparse(h) else h)
+
+
+class ShiftedResolvent(_CheckedEnergy):
+    """Reusable action of (A + shift I)⁻¹ on the retained Gram subspace.
+
+    Q has Gram-orthonormal columns. We factor Q* M Q + shift I once and
+    apply the inverse to Q* G x by solves. No dense inverse is formed.
+    """
+
+    def __init__(self, operator, shift):
+        if isinstance(shift, bool) or not isinstance(shift, Real):
+            raise ValueError("shift must be a positive real number.")
+        if not np.isfinite(shift) or shift <= 0:
+            raise ValueError("shift must be positive and finite.")
+        self.shift = float(shift)
+        super().__init__(operator)
         r = self.retained_rank
         if not r:
             return
@@ -155,8 +167,7 @@ class ShiftedResolvent:
 
         if n <= 16 or k >= n - 1:
             solver = "dense"
-            h = self.reduced
-            values, vectors = linalg.eigh(h.toarray() if sparse.issparse(h) else h)
+            values, vectors = self._full_spectrum()
             values, vectors = values[:k], vectors[:, :k]
         else:
             solver = "shift_invert"
