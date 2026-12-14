@@ -51,3 +51,11 @@ difference was below 5 × 10⁻¹³ in one run. The largest shift gave the
 largest error. Recovering λ from 1/(λ + θ) can lose precision when θ
 dwarfs λ. This example checks agreement, and leaves speed and optimal
 shift open. Iterative results can vary slightly between runs.
+
+## How much memory does a local pairing need?
+
+Run `python -m benchmarks.graph_pairing`. On the example with 4,000
+vertices and 16 features, ten rows of an existing walk peaked at 0.031 MiB
+of traced allocations. All rows took 7.85 MiB and the edge-list calculation
+took 12.44 MiB. Construction is measured separately. These are allocations
+during each call, excluding the inputs and other process memory.

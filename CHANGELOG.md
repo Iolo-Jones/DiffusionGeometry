@@ -55,3 +55,9 @@ Calling `spectrum()` still gives the direct spectrum on the retained basis.
 For small problems, `heat_flow(time=...)` smooths a field and
 `harmonic_projection(tol=...)` keeps its near-zero modes. Both compute
 a full dense spectrum. Choose the tolerance in a visible spectral gap.
+
+## Local calculations on large graphs
+
+`SparseWalk.gamma(f, f, rows=[i])` measures local variation using only the
+neighbours of vertex i. `gamma2` needs two steps. The edge-list calculation
+also uses smaller temporary arrays and now handles decreases in unsigned data.

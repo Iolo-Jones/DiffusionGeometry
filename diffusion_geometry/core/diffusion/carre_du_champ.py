@@ -95,107 +95,64 @@ def carre_du_champ_graph(
     f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True
 ):
     """
-    General carré du champ computation between two arbitrary functions (General Graph).
+    Pair changes of two functions on a graph given as a list of edges.
 
-    Γ_p(f, h) = (1/2ρ) * Cov_p(f, h)
+    If the walk starts at i and visits j with probability P[i, j], then
 
-    If use_mean_centres=True, then
-    Cov_p(f, h) = E_p[(f - E_p[f])(h - E_p[h])]
-    in the local neighbourhood of each point p.
-
-    If use_mean_centres=False, then
-    Cov_p(f, h) = E_p[(f - f(p))(h - h(p))]
-    is centred at the point itself.
+        Γᵢ(f, h) = Σⱼ P[i, j] (f(j) − cᵢ(f)) (h(j) − cᵢ(h)) / (2ρᵢ).
 
     Parameters
     ----------
-    f, h : array
-        Functions with arbitrary trailing dimensions.
-        Shape: [n, ...]
-    diffusion_kernel : array
-        Diffusion weights. Assumed to be row-stochastic.
-        Shape: [num_edges]
-    edge_index : array
-        Source-target index pairs.
-        row 0: source j, row 1: target i.
-        Shape: [2, num_edges]
-    bandwidths : array, optional
-        Local bandwidths ρ.
-        Shape: [n]
-    use_mean_centres : bool
-        Whether to use local means as centres for covariance.
+    f, h : arrays, shapes (n, *F) and (n, *H)
+        Measurements on the n vertices. Trailing axes index components.
+    diffusion_kernel : array, shape (num_edges,)
+        Probabilities P[i, j], summing to one for each starting vertex i.
+    edge_index : array, shape (2, num_edges)
+        Each column is (j, i). The neighbour j contributes to the sum at i.
+    bandwidths : array, shape (n,), optional
+        Positive time scale ρᵢ at each vertex, defaulting to one.
+    use_mean_centres : bool, default True
+        Centre on the mean cᵢ(f) = Pf(i) for covariance between destinations.
+        Set to False for changes from the starting value cᵢ(f) = f(i).
 
     Returns
     -------
-    cdc : array
-        carré du champ (covariance) field.
-        Shape: [n, f_shape, h_shape]
+    ndarray, shape (n, *F, *H)
+        Pairing of every component of f with every component of h.
     """
-    # Unlike the kNN version which uses a specialised einsum contraction to avoid
-    # memory explosion, this graph version must explicitly compute the outer product
-    # per edge ([E, D, D]) before aggregating.
+    neighbours, vertices = edge_index
+    probabilities = np.asarray(diffusion_kernel)
 
+    # Promote integers before subtraction. Flatten component axes only.
+    dtype = np.result_type(f.dtype, h.dtype, probabilities.dtype, np.float32)
     n = f.shape[0]
-    num_edges = diffusion_kernel.shape[0]
-    f_shape = f.shape[1:]
-    h_shape = h.shape[1:]
+    f_flat = f.astype(dtype, copy=False).reshape(n, -1)
+    h_flat = h.astype(dtype, copy=False).reshape(n, -1)
 
-    # Flatten f and h to 2D
-    f_flat = f.reshape(n, -1)  # [n, f_flat]
-    h_flat = h.reshape(n, -1)  # [n, h_flat]
+    def centres(values):
+        if not use_mean_centres:
+            return values
+        means = np.zeros_like(values)
+        np.add.at(means, vertices, probabilities[:, None] * values[neighbours])
+        return means
 
-    # Unpack edges (j -> i)
-    src, tgt = edge_index[0], edge_index[1]
+    centre_f, centre_h = centres(f_flat), centres(h_flat)
+    pairing = np.zeros((n, f_flat.shape[1], h_flat.shape[1]), dtype=dtype)
 
-    # Get neighbour values
-    nbrs_f = f_flat[src]  # [num_edges, f_flat]
-    nbrs_h = h_flat[src]  # [num_edges, h_flat]
+    # Accumulate P[i,j] df ⊗ dh at i. Block the edges so their temporary
+    # outer products take about 4 MiB, or one product if that is larger.
+    product_bytes = dtype.itemsize * f_flat.shape[1] * h_flat.shape[1]
+    block_size = max(1, (4 * 1024**2) // max(1, product_bytes))
+    for start in range(0, len(probabilities), block_size):
+        edges = slice(start, start + block_size)
+        i, j = vertices[edges], neighbours[edges]
+        df = f_flat[j] - centre_f[i]
+        dh = h_flat[j] - centre_h[i]
+        df *= probabilities[edges, None]
+        np.add.at(pairing, i, df[:, :, None] * dh[:, None, :])
 
-    if use_mean_centres:
-        # Compute local means E_i[f] and E_i[h] via scatter add
-        # We assume diffusion_kernel contains the weights w_{ji}
-        w_f = nbrs_f * diffusion_kernel[:, None]
-        w_h = nbrs_h * diffusion_kernel[:, None]
-
-        means_f = np.zeros_like(f_flat)
-        np.add.at(means_f, tgt, w_f)  # [n, f_flat]
-
-        means_h = np.zeros_like(h_flat)
-        np.add.at(means_h, tgt, w_h)  # [n, h_flat]
-
-        # Differences (f_j - E_i[f]) and (h_j - E_i[h])
-        # We gather the computed means back to the edges to subtract
-        diff_f = nbrs_f - means_f[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - means_h[tgt]  # [num_edges, h_flat]
-    else:
-        # Differences (f_j - f_i) and (h_j - h_i)
-        diff_f = nbrs_f - f_flat[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - h_flat[tgt]  # [num_edges, h_flat]
-
-    # Covariance Cov(f_i, h_j): [n, f_flat, h_flat]
-    # We calculate the weighted outer product per edge: w_e * (diff_f * diff_h^T)
-    # Shape: [num_edges, f_flat, 1] * [num_edges, 1, h_flat] * [num_edges, 1, 1]
-    terms = (diff_f[:, :, None] * diff_h[:, None, :]) * \
-        diffusion_kernel[:, None, None]
-
-    # Flatten the feature dimensions to aggregate efficiently: [num_edges, f_flat * h_flat]
-    out_dim = f_flat.shape[1] * h_flat.shape[1]
-    terms_flat = terms.reshape(num_edges, out_dim)
-
-    # Aggregate edges to nodes
-    cdc_flat = np.zeros((n, out_dim), dtype=terms.dtype)
-    np.add.at(cdc_flat, tgt, terms_flat)
-
-    if bandwidths is None:
-        cdc_flat /= 2
-    else:
-        cdc_flat /= (
-            2 * bandwidths[:, None]
-        )  # Note: bandwidths is [n], need [n, 1] for broadcast
-
-    # Reshape result to [n, (f_shape), (h_shape)]
-    result_shape = (n,) + f_shape + h_shape
-    return cdc_flat.reshape(result_shape)
+    pairing /= 2 if bandwidths is None else 2 * np.asarray(bandwidths)[:, None, None]
+    return pairing.reshape((n,) + f.shape[1:] + h.shape[1:])
 
 
 def gamma_compound(gamma_coords, k):
