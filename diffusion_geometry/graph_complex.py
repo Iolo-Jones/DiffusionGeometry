@@ -138,3 +138,46 @@ class GraphComplex:
         pairs = alpha.reshape(len(self.edges), 2, *alpha.shape[1:])
         reverse = pairs[:, ::-1].reshape(alpha.shape)
         return 0.5 * alpha - 0.5 * reverse, 0.5 * alpha + 0.5 * reverse
+
+    def pullback_matrices(self, target, indices):
+        """CSR pullbacks from target to self in degrees zero, one and two.
+
+        Each source edge must collapse or map to a target edge. A collapsed
+        simplex contributes zero. On triangles the mapped base vertex chooses
+        the component and the cyclic order determines its sign.
+        """
+        from .maps import _indices
+
+        sigma = _indices(indices, len(self.weights[0]), len(target.weights[0]))
+        functions = _incidence(sigma[:, None], [1], len(target.weights[0]))
+        lookup = {tuple(edge): j for j, edge in enumerate(target.directed_edges)}
+        rows, cols = [], []
+        for row, (a, b) in enumerate(sigma[self.directed_edges]):
+            if a != b:
+                if (a, b) not in lookup:
+                    raise ValueError("A source edge maps to a missing target edge.")
+                rows.append(row)
+                cols.append(lookup[a, b])
+        edges = sparse.csr_matrix(
+            (np.ones(len(rows)), (rows, cols)),
+            shape=(len(self.weights[1]), len(target.weights[1])),
+        )
+
+        lookup = {tuple(face): j for j, face in enumerate(target.triangles)}
+        rows, cols, signs = [], [], []
+        for row, image in enumerate(sigma[self.triangles]):
+            if len(set(image)) < 3:
+                continue
+            face = sorted(image)
+            offset = 3 * lookup[tuple(face)]
+            order = [face.index(vertex) for vertex in image]
+            sign = 1 if (order[1] - order[0]) % 3 == 1 else -1
+            for k in range(3):
+                rows.append(3 * row + k)
+                cols.append(offset + order[k])
+                signs.append(sign)
+        triangles = sparse.csr_matrix(
+            (signs, (rows, cols)),
+            shape=(len(self.weights[2]), len(target.weights[2])), dtype=float
+        )
+        return functions, edges, triangles

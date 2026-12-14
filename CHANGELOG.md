@@ -43,6 +43,19 @@ These corrections apply with legacy weights too.
 - Use `SparseWalk` for local pairings without a global basis and `IndexMap`
   for pointwise maps of finite samples.
 
+## Graphs and maps
+
+- The graph edge-list calculation now bounds the size of temporary outer
+  products and promotes unsigned values before taking differences.
+  Run `python -m benchmarks.graph_pairing` for the memory comparison.
+- `GraphComplex` implements a reversible triangle complex through degree
+  two with sparse differentials, weighted adjoints and signed pullbacks.
+- `IndexMap` also transports generated one-forms and fields. Its differential
+  keeps one target velocity per source point. Its pushforward produces a
+  field on the target.
+- `harmonic_projection(tol=...)` and `heat_flow(time=...)` return operators
+  on the retained trials and require a full dense spectrum.
+
 ## Reproducing the fit comparison
 
 Run `python -m benchmarks.gram_ablation` in the checkout. The script reuses
