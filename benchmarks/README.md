@@ -24,3 +24,20 @@ For duplicate columns and near dependence, run
 `python -m benchmarks.gram_ablation --save inputs.npz`. This separate
 35-fit experiment uses a single sample and scales each threshold by
 the largest Gram eigenvalue.
+
+## Should each observation count equally?
+
+Run `python -m benchmarks.measure_comparison`. Sample X = U² with U uniform
+on [0, 1]. The best constant predictor of X² under this law is 1/5.
+Use 128 points, 16 neighbours and a row-normalised Gaussian kernel of
+width 0.1. Fit just the constant, without smoothing. Across 100 paired
+seeds the uniform fit equals the sample mean in every run.
+
+| Integration weights | Bias | RMSE |
+|---|---|---|
+| Uniform | −.000323 | .022590 |
+| Kernel | −.002137 | .022947 |
+
+The mean absolute difference between fits was .001815. The errors here
+are close. Uniform weights answer the question about a typical observation.
+Use different masses if the population of interest differs from the sample.

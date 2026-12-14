@@ -1,5 +1,37 @@
 # Changes for 0.2.0 (unreleased)
 
+## Changed default for integration
+
+Each observation now contributes **1/n** to an integral. The walk still
+chooses neighbours in the same way. This changes weak Laplacians even when
+the transition matrix stays fixed.
+
+For a path of three vertices the middle vertex used to count twice.
+To reproduce that calculation, pass `measure="degree"`.
+
+```python
+import numpy as np
+from diffusion_geometry import DiffusionGeometry
+
+edges = np.array([[0, 1, 1, 2], [1, 0, 2, 1]])
+uniform = DiffusionGeometry.from_edges(edges)
+degree = DiffusionGeometry.from_edges(edges, measure="degree")
+for path, expected in [(uniform, [0, .75, 2.25]), (degree, [0, 1, 2])]:
+    spectrum = path.laplacian(0).spectrum(eigvals_only=True)
+    np.testing.assert_allclose(spectrum, expected, atol=1e-12)
+```
+
+| To recover earlier weights | Pass | Each point receives |
+|---|---|---|
+| Edge lists | `measure="degree"` | Its incoming degree |
+| Point clouds, kNN graphs and kNN kernels | `measure="kernel"` | Its share of the symmetrised kernel degree |
+| Graph kernels and sparse matrices | `measure="kernel"` | Its share of the kernel column sums |
+
+You can also supply an array of nonnegative masses. Its scale is preserved,
+so rescaling it can change which Gram eigenvalues pass the cutoff.
+Bandlimiting now projects with the chosen weights even when basis functions
+overlap. See the [irregular sample comparison](benchmarks/README.md).
+
 ## Fitting a function from samples
 
 When two basis functions nearly agree, a small change in the readings can
