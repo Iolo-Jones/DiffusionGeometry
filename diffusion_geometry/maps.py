@@ -1,5 +1,7 @@
 """Maps between finite samples, acting directly on pointwise values."""
 
+from functools import cached_property
+
 import numpy as np
 from scipy import sparse
 
@@ -50,6 +52,35 @@ def _squared_norm(gram, image_gram):
     return float(np.max(np.linalg.eigvalsh(reduced), initial=0))
 
 
+def _indices(indices, n_source, n_target):
+    array = np.asarray(indices)
+    if array.shape != (n_source,):
+        raise ValueError("Expected one target index per source point.")
+    # NumPy silently converts a mixed list of booleans and integers to integers.
+    if array.dtype.kind not in "iu" or (
+        not isinstance(indices, np.ndarray)
+        and any(isinstance(i, (bool, np.bool_)) for i in indices)
+    ):
+        raise TypeError("Indices must be integers, excluding booleans.")
+    if np.any(array < 0) or np.any(array >= n_target):
+        raise ValueError("Target index out of bounds.")
+
+    result = array.astype(np.intp, copy=True)
+    result.flags.writeable = False
+    return result
+
+
+def _trials(space):
+    return space.function_basis[:, :space.n_coefficients]
+
+
+def _pair(left, right, metric, weights):
+    """Pair trials in basis-major order, then coordinate order."""
+    load = np.einsum("p,pi,pj,prl->irjl", weights, left.conj(), right, metric,
+                     optimize=True)
+    return load.reshape(left.shape[1] * metric.shape[1], right.shape[1] * metric.shape[2])
+
+
 class IndexMap:
     """Map source point i to target point indices[i].
 
@@ -61,22 +92,9 @@ class IndexMap:
     def __init__(
         self, source: DiffusionGeometry, target: DiffusionGeometry, indices
     ) -> None:
-        array = np.asarray(indices)
-        if array.shape != (source.n,):
-            raise ValueError("Expected one target index per source point.")
-        # NumPy silently converts a mixed list of booleans and integers to integers.
-        if array.dtype.kind not in "iu" or (
-            not isinstance(indices, np.ndarray)
-            and any(isinstance(i, (bool, np.bool_)) for i in indices)
-        ):
-            raise TypeError("Indices must be integers, excluding booleans.")
-        if np.any(array < 0) or np.any(array >= target.n):
-            raise ValueError("Target index out of bounds.")
-
         self.source = source
         self.target = target
-        self.indices = array.astype(np.intp, copy=True)
-        self.indices.flags.writeable = False
+        self.indices = _indices(indices, source.n, target.n)
 
     def pullback(self, values) -> np.ndarray:
         """Read target values at the image of each source point."""
@@ -125,20 +143,59 @@ class IndexMap:
         return self._normalised_fibre_sum(values, self.pushforward_measure())
 
     def pullback_operator(self, degree=0) -> LinearOperator:
-        """Pull target functions back and project onto the source trials.
+        """Pull back target functions or generated one-forms onto source trials.
 
-        The operator's adjoint transports source functions back to the target.
-        Projection at an intermediate space can change a composition. Use
-        pullback on values to compose maps before projecting.
+        For a form a dy, pair (a ∘ F) d(y ∘ F) with source tests.
+        Descent is checked after projection. An intermediate projection
+        can change a composition, even for scalar functions.
         """
-        if degree != 0:
-            raise ValueError("Only scalar functions (degree 0) are supported.")
         x, y = self.source, self.target
-        samples = self.pullback(y.function_basis)
-        load = x.function_basis.conj().T @ (_measure(x)[:, None] * samples)
-        if _trial_basis(y.function_space.gram, load) is None:
+        if degree == 0:
+            source, target = x.function_space, y.function_space
+            samples = self.pullback(y.function_basis)
+            load = x.function_basis.conj().T @ (_measure(x)[:, None] * samples)
+        elif degree == 1:
+            source, target = x.form_space(1), y.form_space(1)
+            load = _pair(_trials(x), self.pullback(_trials(y)),
+                         self._mixed, _measure(x))
+        else:
+            raise ValueError("Expected degree 0 or 1.")
+        if _trial_basis(target.gram, load) is None:
             raise ValueError("Projected pullback depends on a Gram-null direction.")
-        return LinearOperator(y.function_space, x.function_space, weak_matrix=load)
+        return LinearOperator(target, source, weak_matrix=load)
+
+    @cached_property
+    def _mixed(self):
+        return self.source.triple.cdc(
+            self.source.immersion_coords, self.pullback(self.target.immersion_coords)
+        )
+
+    @cached_property
+    def along(self):
+        """Target covectors along the map with coefficients on the source."""
+        return AlongMap(self)
+
+    def differential(self, field):
+        """Projected velocities along the map, shape (..., source.n, target.dim).
+
+        The entries are the velocity applied to the target immersion
+        coordinates. Multiple preimages retain their individual velocities.
+        """
+        self._check_field(field)
+        x, y = self.source, self.target
+        coeffs = field.coeffs @ self.along.differential_matrix.T
+        blocks = coeffs.reshape(coeffs.shape[:-1] + (x.n_coefficients, y.dim))
+        return np.einsum("pi,...il,prl->...pr", _trials(x), blocks,
+                         self.along.target_metric, optimize=True)
+
+    def pushforward(self, field):
+        """Weighted adjoint transport into the target vector-field trials."""
+        self._check_field(field)
+        return self.pullback_operator(1).adjoint(field.flat()).sharp()
+
+    def _check_field(self, field):
+        if getattr(field, "space", None) != self.source.vector_field_space:
+            raise ValueError("Expected a vector field on the source.")
 
     def trial_compression_bound(self) -> float:
         """Squared pullback norm on the target function trials, before projection.
@@ -175,3 +232,63 @@ class IndexMap:
         if np.any(reference == 0):
             return np.inf
         return float(np.sqrt(np.max(rates.data[keep] / reference)))
+
+
+class AlongMap:
+    """Compare lengths along the map with lengths after pulling back.
+
+    Bounds concern the selected coordinate frames and trial functions.
+    They certify the full fibres only if the coordinates generate them and
+    the trials resolve all points.
+    """
+
+    def __init__(self, mapping):
+        self.mapping = mapping
+        self.target_metric = mapping.pullback(mapping.target.cache.gamma_coords)
+        z = mapping.pullback(mapping.target.immersion_coords)
+        self.pulled_metric = mapping.source.triple.cdc(z, z)
+
+    def frame_ranks(self):
+        """Pointwise ranks of the target frame and of its pullback."""
+        return (np.linalg.matrix_rank(self.target_metric),
+                np.linalg.matrix_rank(self.pulled_metric))
+
+    def _matrix(self, metric):
+        x = self.mapping.source
+        return _pair(_trials(x), _trials(x), metric, _measure(x))
+
+    @cached_property
+    def gram(self):
+        """Ambient covectors at the image, integrated on the source."""
+        return self._matrix(self.target_metric)
+
+    @cached_property
+    def pullback_gram(self):
+        """Lengths of those same presentations as source covectors."""
+        return self._matrix(self.pulled_metric)
+
+    def stretch_bound(self):
+        """Greatest trial length ratio, infinite if a null direction gains length."""
+        return np.sqrt(_squared_norm(self.gram, self.pullback_gram))
+
+    @cached_property
+    def differential_matrix(self):
+        """Project the adjoint of pullback into the trials along the map."""
+        basis = _trial_basis(self.gram, self.pullback_gram)
+        if basis is None:
+            raise ValueError("Pullback along the map depends on a Gram-null direction.")
+        load = self._matrix(self.mapping._mixed.swapaxes(1, 2).conj())
+        return basis @ (basis.conj().T @ load)
+
+    def immersion_bound(self):
+        """Least stretch of the projected differential on non-null source trials."""
+        gram = self.mapping.source.form_space(1).gram
+        action = self.differential_matrix
+        image = action.conj().T @ self.gram @ action
+        basis = _trial_basis(gram, image)
+        if basis is None:
+            raise ValueError("Differential depends on a Gram-null source direction.")
+        if not basis.shape[1]:
+            return np.inf
+        values = np.linalg.eigvalsh(basis.conj().T @ image @ basis)
+        return np.sqrt(max(0., values[0]))
