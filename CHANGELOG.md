@@ -43,3 +43,15 @@ functions now solves the smaller least-squares problem directly.
 
 The [fit comparison](benchmarks/README.md) shows when the cutoff helps and
 when it removes a useful signal. Check the scale of the basis before tuning.
+
+## Finding the lowest frequencies
+
+Use `laplacian.spectrum(method="shift_invert", k=5, shift=0.1)` to find
+five low modes, including zero modes. The shift is removed from the
+reported eigenvalues. This solver checks that two representations of the
+same field give the same energy. Sparse inputs require diagonal mass.
+Calling `spectrum()` still gives the direct spectrum on the retained basis.
+
+For small problems, `heat_flow(time=...)` smooths a field and
+`harmonic_projection(tol=...)` keeps its near-zero modes. Both compute
+a full dense spectrum. Choose the tolerance in a visible spectral gap.

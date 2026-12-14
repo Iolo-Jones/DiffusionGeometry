@@ -41,3 +41,13 @@ seeds the uniform fit equals the sample mean in every run.
 The mean absolute difference between fits was .001815. The errors here
 are close. Uniform weights answer the question about a typical observation.
 Use different masses if the population of interest differs from the sample.
+
+## Does the shift change the answer?
+
+Run `python -m benchmarks.shift_comparison`. On an 80-vertex path with
+uniform and degree weights, compare the five smallest eigenvalues with
+the direct solve. For shifts 10⁻⁶, 0.01, 1 and 100, the largest absolute
+difference was below 5 × 10⁻¹³ in one run. The largest shift gave the
+largest error. Recovering λ from 1/(λ + θ) can lose precision when θ
+dwarfs λ. This example checks agreement, and leaves speed and optimal
+shift open. Iterative results can vary slightly between runs.

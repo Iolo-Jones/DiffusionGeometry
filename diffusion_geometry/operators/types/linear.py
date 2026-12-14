@@ -1,9 +1,11 @@
 from functools import cached_property
+from numbers import Real
 from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
 
+from .resolvent import ShiftedResolvent, _CheckedEnergy
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -203,37 +205,146 @@ class LinearOperator:
 
         return np.real_if_close(eigvals), eigvecs_coords
 
-    def spectrum(self, *, eigvals_only: bool = False):
+    def shifted_resolvent(self, *, shift: float) -> ShiftedResolvent:
         """
-        Compute the spectrum of the operator if it is an endomorphism.
+        Prepare repeated solves of (A + θI)u = f for this operator A.
+
+        For a Laplacian, constants have zero energy. Adding θ > 0 makes the
+        solve unique even on constants. Their solution is simply f / θ.
+
+        Parameters
+        ----------
+        shift : float
+            Positive θ added to each retained eigenvalue of A.
+
+        Returns
+        -------
+        ShiftedResolvent
+            Call it on a tensor f to obtain u, or use its spectrum method
+            to recover low modes of A with the same factorisation.
+        """
+        return ShiftedResolvent(self, shift)
+
+    def spectrum(
+        self,
+        *,
+        eigvals_only: bool = False,
+        method="direct",
+        k=None,
+        shift=None,
+        return_info=False,
+    ):
+        """
+        Solve Mx = λGx on the retained trials of a single tensor space.
+
+        M is the weak matrix and G is the Gram matrix. The Gram cutoff
+        selects the trial space before either eigensolver runs.
 
         Parameters
         ----------
         eigvals_only : bool, optional
-            If True, only return the eigenvalues. Default is False.
+            Omit the eigenvectors if True.
+        method : {"direct", "shift_invert"}
+            "direct" computes the full projected spectrum (default).
+            "shift_invert" targets low modes of a nonnegative self-adjoint
+            operator. Coefficients representing the zero field must also
+            have zero energy. Sparse input requires diagonal G.
+        k : int, optional
+            Number of lowest modes for shift-invert. Defaults to all retained
+            modes. Small or nearly full problems use dense diagonalisation.
+        shift : float, optional
+            Required for shift-invert. Positive θ maps λ to 1/(λ + θ),
+            so the lowest modes become the largest. We undo this change
+            before returning λ.
+        return_info : bool, optional
+            Append diagnostics for shift-invert. Default is False.
 
         Returns
         -------
-        eigvals : ndarray
-            The eigenvalues.
+        eigenvalues : ndarray
+            Shape (k,). Real values are sorted in increasing order.
         eigenvectors : Tensor, optional
-            A batched tensor object containing the eigenvectors as its batch.
+            A batch of k modes in the original domain, one per eigenvalue.
+        info : dict, optional
+            Solver, shift, Gram cutoff, numerical and retained ranks, and
+            the largest entry in magnitude of M on the numerical null basis.
+            Each mode has a full residual ‖Mx − λGx‖ and a projected residual
+            ‖Q*(Mx − λGx)‖, where Q contains the retained orthonormal trials.
         """
-        eigvals, eigvecs_coords = self._spectral_decomposition()
+        if method == "shift_invert":
+            resolvent = self.shifted_resolvent(shift=shift)
+            return resolvent.spectrum(k=k, eigvals_only=eigvals_only, return_info=return_info)
+        if method != "direct":
+            raise ValueError("Expected method='direct' or method='shift_invert'.")
+        if shift is not None or k is not None or return_info:
+            raise ValueError("shift, k and return_info require method='shift_invert'.")
 
+        eigenvalues, coordinates = self._spectral_decomposition()
         if eigvals_only:
-            return eigvals
+            return eigenvalues
 
-        if eigvals.size == 0:
-            coeff_dim = self.domain.gram.shape[0]
-            empty = np.zeros((0, coeff_dim), dtype=self.matrix.dtype)
-            return eigvals, self.domain.wrap(empty)
+        # Lift each column from orthonormal coordinates. Tensor batches
+        # store the coefficient index last, so each mode becomes a row.
+        modes = self.domain.orthonormal_basis @ coordinates
+        return eigenvalues, self.domain.wrap(np.real_if_close(modes.T))
 
-        # Project coordinates back to the full coefficient space: V = Φ @ eigvecs_coords
-        # Shape: (N, K) @ (K, K) -> (N, K)
-        eigenvectors = contract("ik,kj->ij", self.domain.orthonormal_basis, eigvecs_coords)
-        eigenvectors = np.real_if_close(eigenvectors.T)
-        return eigvals, self.domain.wrap(eigenvectors)
+    @cached_property
+    def _energy_modes(self):
+        """Share one full dense eigendecomposition across times and tolerances."""
+        energy = _CheckedEnergy(self)
+        eigenvalues, coordinates = energy._full_spectrum()
+        modes = energy.basis @ coordinates
+        # For modes V orthonormal in G, the amplitudes of f are V*Gf.
+        amplitudes = (energy.gram @ modes).conj().T
+        # Roundoff in a zero eigenvalue should never amplify heat.
+        return np.maximum(eigenvalues, 0), modes, amplitudes
+
+    def _spectral_action(self, parameter, name, response):
+        """Multiply each mode by response(λ) and reconstruct the field."""
+        if isinstance(parameter, bool) or not isinstance(parameter, Real):
+            raise ValueError(f"{name} must be a real number.")
+        if not np.isfinite(parameter) or parameter < 0:
+            raise ValueError(f"{name} must be finite and nonnegative.")
+        eigenvalues, modes, amplitudes = self._energy_modes
+        matrix = (modes * response(eigenvalues)) @ amplitudes
+        return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
+
+    def harmonic_projection(self, *, tol: float) -> "LinearOperator":
+        """
+        Keep the modes with energy eigenvalue λ ≤ tol.
+
+        Parameters
+        ----------
+        tol : float
+            Absolute threshold, chosen in a gap above the near-zero cluster.
+            Without a gap, the estimated harmonic dimension may be unstable.
+
+        Returns
+        -------
+        LinearOperator
+            Orthogonal projection in the domain metric. For example, if
+            constants are the only modes retained by tol, applying this
+            operator gives the weighted mean. Uses the full dense spectrum.
+        """
+        return self._spectral_action(tol, "tol", lambda values: values <= tol)
+
+    def heat_flow(self, time: float) -> "LinearOperator":
+        """
+        Evolve a field by the heat equation ∂ₜu = −Au.
+
+        Parameters
+        ----------
+        time : float
+            Elapsed time t ≥ 0. A mode with eigenvalue λ decays by exp(−tλ).
+
+        Returns
+        -------
+        LinearOperator
+            Heat evolution on the retained space. At t = 0 this projects
+            onto that space. Shares the full dense spectrum with
+            harmonic_projection.
+        """
+        return self._spectral_action(time, "time", lambda values: np.exp(-values * time))
 
     def inverse(self, *, rcond: float | None = None) -> "LinearOperator":
         """Return the spectral pseudo-inverse of the operator."""
