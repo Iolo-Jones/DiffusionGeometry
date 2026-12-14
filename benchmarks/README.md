@@ -1,0 +1,26 @@
+# How sensitive are the results?
+
+## Can the cutoff recognise noise?
+
+Run `python -m benchmarks.fit_sensitivity` from the repository root.
+Fit x + a cos(πx) in the basis 1, x, s cos(πx). Reducing s preserves the
+span but makes the last direction small in the Gram matrix. Each of 40
+seeds supplies the same 128 noisy observations to every method and 512
+clean test points, uniform on [−1, 1]. Gaussian noise has standard deviation
+0.2. The table gives mean test RMSE across seeds.
+
+| a | s | Direct | Cutoff 10⁻⁵ | Cutoff 10⁻⁸ | Tikhonov 10⁻⁵ | Tikhonov 10⁻⁸ |
+|---|---|---|---|---|---|---|
+| 0 | 0.001 | .02698 | .02183 | .02698 | .02184 | .02681 |
+| 0.5 | 0.001 | .02698 | .35573 | .02698 | .33914 | .02733 |
+| 0.5 | 1 | .02698 | .02698 | .02698 | .02698 | .02698 |
+
+The cutoff helps when the cosine fits only noise. It also discards a real
+cosine if we scale its basis vector down enough. The default 10⁻⁵ preserves
+the existing convention. Check column scales and compare held-out errors
+before adopting it. The script prints standard deviations too.
+
+For duplicate columns and near dependence, run
+`python -m benchmarks.gram_ablation --save inputs.npz`. This separate
+35-fit experiment uses a single sample and scales each threshold by
+the largest Gram eigenvalue.

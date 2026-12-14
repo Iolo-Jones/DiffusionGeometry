@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
+from diffusion_geometry.utils.gram import solve_gram
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -19,63 +20,69 @@ if TYPE_CHECKING:
 
 
 def _from_pointwise_basis(
-    data: np.ndarray, space: "BaseTensorSpace", basis_count: int | None = None
+    data: np.ndarray,
+    space: "BaseTensorSpace",
+    basis_count: int | None = None,
+    *,
+    method="cutoff",
+    cutoff=None,
+    alpha=None,
 ) -> np.ndarray:
     """
-    Change coefficients from pointwise basis to function basis.
-
-    Expects data with trailing shape (dg.n, component_dim).
-    Returns coeffs with last dim (basis_count * component_dim).
+    Fit each component of a field in the same scalar basis.
 
     Parameters
     ----------
-    data : ndarray
-        Pointwise data with shape (..., n, components).
+    data : ndarray, shape (..., n, components)
+        One value per sample point and component, with optional batch axes.
     space : BaseTensorSpace
-        The target tensor space.
+        Provides the sample weights μ and basis functions φᵢ.
     basis_count : int, optional
-        Number of basis functions to use. Defaults to dg.n_coefficients.
-        Use dg.n_function_basis for Functions.
+        Fit on the first m basis functions. By default use the number
+        of coefficient functions in the given space.
+    method, cutoff, alpha : optional
+        Options for solve_gram. The default cutoff is space.dg.rcond.
 
     Returns
     -------
-    ndarray
-        Coefficients in the function basis.
+    ndarray, shape (..., m * components)
+        The coefficients of all components for φ₁, then for φ₂, and so on.
     """
     components = space.component_dim
     if basis_count is None:
         basis_count = space.dim // components
 
     data = np.asarray(data)
-    if data.ndim < 2 or data.shape[-2:] != (space.dg.n, components):
+    if data.shape[-2:] != (space.dg.n, components):
         raise ValueError(
             f"Data must have trailing shape ({space.dg.n}, {components}), got {data.shape}"
         )
 
-    batch_shape = data.shape[:-2]
-    data_flat = data.reshape((-1, space.dg.n, components))  # (batch, n, components)
-    coeffs_flat_weak = contract(
-        "p,pi,bpI->biI",
-        space.dg.measure,
-        space.dg.function_basis[:, :basis_count],
-        data_flat,
-    )  # (batch, basis_count, components)
+    # Each column of B = Φᵀ diag(μ) data contains the inner products
+    # of one component with the m basis functions.
+    basis = space.dg.function_basis[:, :basis_count]
+    inner_products = basis.T @ (space.dg.measure[:, None] * data)
 
-    # Solve the weak formulation to get coefficients. If the function basis
-    # is orthonormal, we can skip the Gram matrix inversion step.
-    if space.dg.function_space._is_orthonormal:
-        coeffs_flat = coeffs_flat_weak
+    functions = space.dg.function_space
+    default_fit = method == "cutoff" and cutoff is None and alpha is None
+    if default_fit and functions._is_orthonormal:
+        coeffs = inner_products
+    elif default_fit and basis_count == functions.dim:
+        coeffs = functions.gram_inv @ inner_products
     else:
-        # Note: we use the full Gram inverse because eigenfunctions for Functions
-        # may overlap in terms of dependencies even if n_coefficients is smaller
-        # than n_function_basis. Slicing is valid as n_coefficients is leading.
-        coeffs_flat = contract(
-            "si,biI->bsI",
-            space.dg.function_space.gram_inv[:basis_count, :basis_count],
-            coeffs_flat_weak,
-        )
-    coeffs = coeffs_flat.reshape(batch_shape + (basis_count * components,))
-    return coeffs
+        # Restrict the Gram matrix before solving. Fitting just a constant
+        # gives the weighted mean, whereas fitting a line and keeping its
+        # intercept generally gives a different answer.
+        gram = functions.gram[:basis_count, :basis_count]
+        if method == "cutoff" and cutoff is None:
+            cutoff = space.dg.rcond
+        # solve_gram expects the basis index last.
+        coeffs = solve_gram(
+            gram, inner_products.swapaxes(-1, -2),
+            method=method, cutoff=cutoff, alpha=alpha,
+        ).swapaxes(-1, -2)
+
+    return coeffs.reshape(data.shape[:-2] + (basis_count * components,))
 
 
 def _to_pointwise_basis(
