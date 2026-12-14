@@ -157,143 +157,66 @@ def carre_du_champ_graph(
 
 def gamma_compound(gamma_coords, k):
     """
-    Compute the k-th compound matrix submatrices and their determinants for each point.
+    Pair coordinate k-forms by taking k × k minors of Γ.
 
     Parameters
     ----------
-    gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
+    gamma_coords : array of shape (n, d, e)
+        Pairings of d coordinate differentials with e differentials.
+        Usually both frames coincide. For pullbacks they can differ.
     k : int
         Form degree.
 
     Returns
     -------
-    submatrices : array
-        k×k submatrices for each point and combination pair.
-        Shape: [n, Ck, Ck, k, k] where Ck = comb(d, k)
-    dets : array
-        k-th compound matrix determinant for each point det(Γ(x_J, x_{J'})).
-        Shape: [n, Ck, Ck]
-        Entry [p, a, b] is det(Γ[p][J_a, J_b]) where J_a, J_b are
-        k-combinations of {0,...,d-1} in lex order.
+    submatrices, determinants : arrays
+        For each point and pair of increasing k-tuples I, J, return
+        Γ[I, J] and its determinant. The first three axes have lengths
+        n, binom(d, k) and binom(e, k), in lexicographic order.
     """
-    n, d, _ = gamma_coords.shape
-
+    n, d, e = gamma_coords.shape
     if k == 0:
-        # Convention: 0th compound = 1
-        submatrices = np.empty((n, 1, 1, 0, 0))  # empty 0×0 matrices
-        dets = np.ones((n, 1, 1), dtype=gamma_coords.dtype)
-        return submatrices, dets
-
+        return np.empty((n, 1, 1, 0, 0)), np.ones((n, 1, 1), dtype=gamma_coords.dtype)
     if k == 1:
-        # 1st compound is just the original matrix
-        submatrices = gamma_coords[:, :, :, None, None]  # (n, d, d, 1, 1)
-        dets = gamma_coords  # (n, d, d)
-        return submatrices, dets
+        return gamma_coords[..., None, None], gamma_coords
+    if k == d == e:
+        return gamma_coords[:, None, None], np.linalg.det(gamma_coords)[:, None, None]
 
-    if k == d:
-        # dth compound = determinant of the whole matrix
-        submatrices = gamma_coords[:, None, None, :, :]  # (n, 1, 1, d, d)
-        dets = np.linalg.det(gamma_coords).reshape(n, 1, 1)
-        return submatrices, dets
-
-    idx = get_wedge_basis_indices(d, k)  # (Ck, k)
-    Ck = idx.shape[0]
-
-    # Slice out [n, Ck, Ck] lots of k×k submatrices
-    rows_taken = np.take(gamma_coords, idx, axis=1)  # (n, Ck, k, d)
-    cols_taken = np.take(rows_taken, idx, axis=3)  # (n, Ck, k, Ck, k)
-    submatrices = np.moveaxis(cols_taken, 2, -2)  # (n, Ck, Ck, k, k)
-
-    dets = det(submatrices.reshape(-1, k, k))  # (n*Ck*Ck,)
-    dets = dets.reshape(n, Ck, Ck)
-
-    return submatrices, dets
+    rows = get_wedge_basis_indices(d, k)
+    columns = get_wedge_basis_indices(e, k)
+    # Keep the two k-indices last so that each slice is a square matrix.
+    submatrices = gamma_coords[:, rows[:, None, :, None], columns[None, :, None, :]]
+    minors = det(submatrices.reshape(-1, k, k))
+    return submatrices, minors.reshape(n, len(rows), len(columns))
 
 
 def gamma_02(gamma_coords):
     """
-    Create expanded carré du champ tensor for full (0,2)-tensors.
+    Pair tensor products one factor at a time.
 
-    This creates the tensor used in g^{(0,2)} computations, representing all
-    pairwise combinations of coordinate indices.
-
-    Γ_{0,2}(dx_j ⊗ dx_J, dx_k ⊗ dx_K) = Γ(x_j, x_k) Γ(x_J, x_{K})
-
-    Parameters
-    ----------
-    gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
-
-    Returns
-    -------
-    gamma_02 : array
-        Expanded Γ matrix where gamma_02[p, j ⊗ k, J ⊗ K] =
-        Γ(x_j, x_J) Γ(x_k, x_K) with indices flattened.
-        Shape: [n, d*d, d*d]
+    Given Γ of shape (n, d, e), the result has shape (n, d², e²).
+    Entry (ij, ab) is Γ(i, a) Γ(j, b), the pairing of dxᵢ ⊗ dxⱼ
+    with dyₐ ⊗ dyᵦ.
     """
-    n, d, _ = gamma_coords.shape
-
-    # Γ_p(x_j, x_J) Γ_p(x_k, x_K)
-    # Shape: (n, d, d), (n, d, d) -> (n, d, d, d, d)
-    # p: point index, j, J, k, K: coordinate indices
-    expanded = contract("pjJ,pkK->pjkJK", gamma_coords, gamma_coords)
-
-    # Reshape to (n, d^2, d^2) format
-    expanded = expanded.reshape(n, d * d, d * d)
-
-    return expanded
+    n, d, e = gamma_coords.shape
+    products = contract("pia,pjb->pijab", gamma_coords, gamma_coords)
+    return products.reshape(n, d * d, e * e)
 
 
 def gamma_02_sym(gamma_coords):
     """
-    Compute the symmetric part of the coordinate carré du champ matrix with proper
-    weighting for off-diagonal elements in the inner product.
+    Pair symmetric tensors stored by their upper triangular entries.
 
-    For symmetric tensors, off-diagonal basis elements should contribute
-    twice as much to the inner product to account for both (i,j) and (j,i)
-    positions in the full tensor.
-
-    Parameters
-    ----------
-    gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
-
-    Returns
-    -------
-    sym_gamma : array
-        Symmetric Γ matrix with proper off-diagonal weighting.
-        Shape: [n, d_sym, d_sym] where d_sym = d * (d + 1) / 2
+    For Γ of shape (n, d, e) there are d(d+1)/2 rows and e(e+1)/2
+    columns per point. Each off-diagonal entry represents two terms,
+    dxᵢ ⊗ dxⱼ and dxⱼ ⊗ dxᵢ.
     """
-    d = gamma_coords.shape[1]
-    sym_idx = get_symmetric_basis_indices(d)
+    _, d, e = gamma_coords.shape
+    i, j = get_symmetric_basis_indices(d).T
+    a, b = get_symmetric_basis_indices(e).T
 
-    j1 = sym_idx[:, 0]
-    j2 = sym_idx[:, 1]
+    def pairing(rows, columns):
+        return gamma_coords[:, rows[:, None], columns]
 
-    gamma_j1k1 = gamma_coords[:, j1, :][:, :, j1]
-    gamma_j2k2 = gamma_coords[:, j2, :][:, :, j2]
-    gamma_j1k2 = gamma_coords[:, j1, :][:, :, j2]
-    gamma_j2k1 = gamma_coords[:, j2, :][:, :, j1]
-
-    sym_gamma = 0.5 * (gamma_j1k1 * gamma_j2k2 + gamma_j1k2 * gamma_j2k1)
-
-    # Apply weighting factors for off-diagonal elements
-    # Create masks for diagonal vs off-diagonal basis elements
-    is_diag_row = j1 == j2
-    # Same as is_diag_row, for clarity
-    is_diag_col = sym_idx[:, 0] == sym_idx[:, 1]
-
-    # Weight matrix: 1 for diagonal-diagonal, 2 for diagonal-off-diagonal or off-diagonal-diagonal,
-    # 4 for off-diagonal-off-diagonal
-    weight_matrix = np.ones((len(sym_idx), len(sym_idx)))
-    weight_matrix[~is_diag_row, :] *= 2  # Off-diagonal rows get factor 2
-    weight_matrix[:, ~is_diag_col] *= 2  # Off-diagonal columns get factor 2
-
-    # Apply weights
-    sym_gamma = sym_gamma * weight_matrix[None, :, :]
-
-    return sym_gamma
+    symmetric = (pairing(i, a) * pairing(j, b) + pairing(i, b) * pairing(j, a)) / 2
+    return symmetric * np.where(i == j, 1, 2)[:, None] * np.where(a == b, 1, 2)

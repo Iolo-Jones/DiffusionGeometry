@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffusion_geometry"
-version = "0.1.0"
+version = "0.2.0rc3"
 description = "Computing Diffusion Geometry"
 readme = "README.md"
 authors = [{ name = "Iolo Jones" }, { name = "David Lanners" }]

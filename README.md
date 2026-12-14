@@ -167,6 +167,49 @@ changes the walk. The walk also supplies `generator(f)` and
 `gamma2(f, rows=[1])` for scalar functions. The latter uses two steps
 from the chosen vertices.
 
+## A velocity along a map
+
+Include a segment in the bottom edge of a square. A vertical covector
+has positive length everywhere along that edge, but a traveller confined
+to the edge cannot detect it. The two ranks below distinguish the
+ambient directions from those that remain after pullback.
+
+```python
+import numpy as np
+from diffusion_geometry import DiffusionGeometry, IndexMap
+
+segment = DiffusionGeometry.from_edges(
+    [[0, 1], [1, 0]], immersion_coords=np.array([[0.], [1.]])
+)
+cycle = np.array([[0, 1, 2, 3], [1, 2, 3, 0]])
+square = DiffusionGeometry.from_edges(
+    np.column_stack((cycle, cycle[::-1])),
+    immersion_coords=np.array([[0., 0.], [1., 0.], [1., 1.], [0., 1.]])
+)
+inclusion = IndexMap(segment, square, [0, 1])
+ambient, pulled = inclusion.along.frame_ranks()
+np.testing.assert_array_equal(ambient, [2, 2])
+np.testing.assert_array_equal(pulled, [1, 1])
+v = segment.vector_field_space.wrap(np.array([2., 4.]))
+np.testing.assert_allclose(inclusion.differential(v), [[1, 0], [2, 0]])
+```
+
+- `differential(v)` reports a target velocity at each source point.
+  `pushforward_field(v)` uses the weighted adjoint to return a single fitted
+  vector field on the target. It combines contributions from preimages.
+- `form_pullback(k)` projects k-forms onto source trials. For example,
+  swapping x and y reverses the sign of dx ∧ dy. Use `tensor_pullback()`
+  for a covariant two-tensor and `tensor_pullback(symmetric=True)` for
+  its symmetric counterpart. A general map has no inverse differential
+  with which to pull a vector back.
+- `compression_bound()` measures concentration of mass. The trial
+  version tests only the sampled function span. `edge_stretch_bound`
+  compares lengths on two uncentred walks. A forbidden edge gives
+  infinite stretch even with finite compression.
+- `along.stretch_bound()` and `along.immersion_bound()` use the selected
+  frames and trials. An incomplete frame can miss directions. These are
+  finite calculations and give no continuum convergence guarantee.
+
 ## Reference
 
 If you use this software in your research, please cite:

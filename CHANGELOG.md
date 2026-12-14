@@ -76,3 +76,11 @@ f ∘ F at every site. Use `function_pullback()` when you need coefficients
 in the site basis. A projection can lose detail. In the other direction,
 `fibre_average` averages site readings for each sensor and
 `pushforward_values` gives the weighted adjoint.
+
+## Moving forms, tensors and velocities
+
+`form_pullback(k)` acts on k-forms and `tensor_pullback(symmetric=True)`
+acts on symmetric covariant two-tensors. Omit the keyword for general
+covariant two-tensors. A vector field goes in the other direction.
+`differential(v)` keeps one velocity per source point, while
+`pushforward_field(v)` fits a single field on the target.
