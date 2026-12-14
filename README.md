@@ -67,6 +67,62 @@ Use them on manageable trial spaces. Choose the absolute harmonic tolerance
 in a gap above the near-zero cluster. Without such a gap the inferred
 dimension can be unstable.
 
+## When a graph is the geometry
+
+For a reversible walk, `GraphComplex` keeps a separate value for each
+direction of an edge. Its differential uses only triangles. A trip around
+a triangle measures circulation, while a gradient always has zero
+circulation.
+
+```python
+import numpy as np
+from scipy.sparse import csr_matrix
+from diffusion_geometry import GraphComplex
+
+triangle = GraphComplex.from_adjacency(csr_matrix([
+    [0, 1, 1],
+    [1, 0, 1],
+    [1, 1, 0],
+]))
+gradient = triangle.d(0) @ np.array([0., 1., 4.])
+np.testing.assert_allclose(triangle.d(1) @ gradient, 0)
+circulation = np.array([1., -1., -1., 1., 1., -1.])
+np.testing.assert_allclose(triangle.d(1) @ circulation, [6., 6., 6.])
+```
+
+The two directions occur consecutively in `triangle.directed_edges`.
+Each of the three base vertices records twice the oriented circulation.
+Symmetric edge fields are harmonic. Use `triangle.split_edges(field)`
+to separate them before interpreting harmonic dimension topologically.
+The complex ends in degree two. Its degree weights come from the reversible
+walk. For symmetric adjacency the vertex weights are normalised degrees,
+with a unit holding step for each isolate.
+
+Why distinguish this from a weak fit? On a path 0–1–2, the expression
+`e₀ de₂` vanishes on all edges because vertices 0 and 2 are never
+neighbours. Its formal derivative can still detect both neighbours
+of vertex 1. With degree probabilities, the resulting formal energy
+is 1/32. The triangle differential instead assigns the zero field
+zero energy. Use the weak formulation when modelling given trial
+expressions and the graph complex when only the edge values are given.
+
+A map on vertices pulls back all three degrees when it sends each edge
+to an edge or a point. For example, swapping the first two vertices of
+the triangle reverses orientation. The signed pullback exchanges the two
+base vertices and changes the sign of all three components.
+
+```python
+import numpy as np
+from scipy.sparse import csr_matrix
+from diffusion_geometry import GraphComplex
+
+triangle = GraphComplex.from_adjacency(csr_matrix(np.ones((3, 3)) - np.eye(3)))
+functions, edges, faces = triangle.pullback_matrices(triangle, [1, 0, 2])
+np.testing.assert_array_equal(faces @ [2, 3, 4], [-3, -2, -4])
+assert (triangle.d(0) @ functions - edges @ triangle.d(0)).nnz == 0
+assert (triangle.d(1) @ edges - faces @ triangle.d(1)).nnz == 0
+```
+
 ## Reference
 
 If you use this software in your research, please cite:

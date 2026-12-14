@@ -17,11 +17,13 @@ from .tensors import (
     Tensor02Space,
     Tensor02SymSpace,
 )
+from .graph_complex import GraphComplex
 from .core.diffusion.sparse_walk import SparseWalk
 from .operators import LinearOperator, BilinearOperator
 
 __all__ = [
     "DiffusionGeometry",
+    "GraphComplex",
     "SparseWalk",
     "DiffusionGeometryCache",
     "MarkovTriple",

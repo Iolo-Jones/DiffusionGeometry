@@ -61,3 +61,10 @@ a full dense spectrum. Choose the tolerance in a visible spectral gap.
 `SparseWalk.gamma(f, f, rows=[i])` measures local variation using only the
 neighbours of vertex i. `gamma2` needs two steps. The edge-list calculation
 also uses smaller temporary arrays and now handles decreases in unsigned data.
+
+## Circulation around triangles
+
+`GraphComplex` computes gradients, circulation and weighted Laplacians on
+a reversible graph through degree two. A gradient has zero circulation.
+Both directions of an edge are stored, so separate the symmetric part
+with `split_edges` before interpreting harmonic fields as cycles.
