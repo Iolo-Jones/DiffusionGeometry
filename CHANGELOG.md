@@ -68,3 +68,11 @@ also uses smaller temporary arrays and now handles decreases in unsigned data.
 a reversible graph through degree two. A gradient has zero circulation.
 Both directions of an edge are stored, so separate the symmetric part
 with `split_edges` before interpreting harmonic fields as cycles.
+
+## Moving readings between samples
+
+For a map F from sites to sensors, `IndexMap.pullback_values` evaluates
+f ∘ F at every site. Use `function_pullback()` when you need coefficients
+in the site basis. A projection can lose detail. In the other direction,
+`fibre_average` averages site readings for each sensor and
+`pushforward_values` gives the weighted adjoint.
