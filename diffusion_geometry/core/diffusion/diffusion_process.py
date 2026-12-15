@@ -6,7 +6,7 @@ from sklearn.neighbors import NearestNeighbors
 from diffusion_geometry._array import is_torch, namespace
 
 
-def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None):
+def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None, backend="native"):
     """
     Computes k-nearest neighbor graph.
 
@@ -17,6 +17,11 @@ def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None)
         Shape: [n, d]
     knn_kernel : int
         Number of nearest neighbors for the graph.
+    block_size : int, optional
+        Query rows per block for native torch search.
+    backend : {"native", "keops"}
+        Use the default search for the input array or opt into PyKeOps
+        for torch tensors.
 
     Returns
     -------
@@ -30,7 +35,9 @@ def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None)
     if is_torch(data_matrix):
         from .torch_ops import neighbours
 
-        return neighbours(data_matrix, min(knn_kernel, len(data_matrix)), block_size)
+        return neighbours(data_matrix, min(knn_kernel, len(data_matrix)), block_size, backend=backend)
+    if backend != "native":
+        raise ValueError("NumPy inputs require knn_backend='native'")
     nbrs = NearestNeighbors(n_neighbors=knn_kernel,
                             algorithm="auto").fit(data_matrix)
     nbr_distances, nbr_indices = nbrs.kneighbors(data_matrix)

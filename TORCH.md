@@ -84,3 +84,25 @@ cloud just for this calculation. The constant trial needs no eigensolve.
 Run `python -m pytest -q tests/test_torch.py` for numerical comparisons
 and gradient checks. CUDA cases run when available. Run
 `python -m benchmarks.torch_geometry` for timings on your hardware.
+
+## Optional KeOps neighbour search
+
+Install `python -m pip install -e '.[keops]'` with a C++ compiler and,
+for GPU execution, a compatible CUDA toolkit. Select the search explicitly
+on a CPU or CUDA point cloud.
+
+```python
+dg = DiffusionGeometry.from_point_cloud(
+    x, knn_kernel=16, knn_backend="keops", fixed_bandwidth=0.5, function_basis=basis
+)
+```
+
+KeOps reduces squared distances to the nearest indices as it computes
+them. It avoids a full distance table and the Python query-block loop.
+Torch then evaluates the selected distances so gradients reach the original
+points. Ties can produce different neighbours. The search still evaluates
+all pairs. For a fixed graph, reuse its indices instead of repeating search.
+
+The first call can compile a kernel. Use `python -m benchmarks.keops_neighbours`
+to measure the first call and subsequent calls separately. The native search
+remains the default. `knn_block_size` controls only native search.

@@ -316,7 +316,9 @@ class DiffusionGeometry:
             - n_coefficients (int, optional): Number of coefficients.
             - immersion_coords (np.ndarray, optional): Explicit coordinates if different from data.
             - knn_kernel (int, default=32): Number of neighbours for graph construction.
-            - knn_block_size (int, optional): Query rows per torch distance block.
+            - knn_backend (str, default="native"): Set to "keops" to fuse
+              torch distance computation and neighbour selection with PyKeOps.
+            - knn_block_size (int, optional): Query rows per native torch distance block.
               The default targets at most 64 MiB for the distance table.
             - function_basis (array, optional): Supply an (n, m) trial matrix
               to bypass the eigenproblem. Recommended for large training runs.
@@ -328,14 +330,15 @@ class DiffusionGeometry:
             - rcond (float, default=1e-5): Cutoff for spectral operations.
             - measure: "uniform" (default), "kernel" for normalised degrees
               of (P + Pᵀ)/2, or one nonnegative mass per point.
-            - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
         if is_torch(data_matrix) and not data_matrix.is_floating_point():
             raise TypeError("Point clouds require real floating-point tensors.")
         nbr_distances, nbr_indices = knn_graph(
-            data_matrix=data_matrix, knn_kernel=kwargs.get("knn_kernel", 32),
+            data_matrix=data_matrix,
+            knn_kernel=kwargs.get("knn_kernel", 32),
             block_size=kwargs.get("knn_block_size"),
+            backend=kwargs.get("knn_backend", "native"),
         )
         kwargs["data_matrix"] = data_matrix
 

@@ -19,31 +19,57 @@ def tune_bandwidth(entries, grid):
     return pair[0], 2 * slope
 
 
-def neighbours(x, k, block_size=None):
-    """Search in row blocks, then differentiate only the selected distances."""
+def _native_indices(x, k, block_size):
+    """Indices of the k nearest points, comparing a block of query rows at a time."""
+    if block_size is None:
+        # Keep the distance table within 64 MiB, down to a single query.
+        block_size = max(1, (64 * 1024**2) // (len(x) * x.element_size()))
+    if block_size <= 0:
+        raise ValueError("knn_block_size must be positive")
+    # Direct differences keep close neighbours distinguishable even
+    # when one far-away point dominates the diameter of the cloud.
+    return torch.cat([
+        torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
+        .topk(k, largest=False).indices
+        for queries in x.split(block_size)
+    ])
+
+
+def _keops_indices(x, k):
+    """Indices of the k nearest points, fusing distances and selection in KeOps."""
+    if x.device.type not in ("cpu", "cuda"):
+        raise ValueError("KeOps requires a CPU or CUDA tensor")
+    try:
+        from pykeops.torch import LazyTensor
+    except ImportError as exc:
+        raise ImportError("Install diffusion_geometry[keops] to use knn_backend='keops'.") from exc
+
+    queries = LazyTensor(x.contiguous()[:, None, :])
+    candidates = LazyTensor(x.contiguous()[None, :, :])
+    squared = ((queries - candidates) ** 2).sum(-1)
+    backend = "GPU" if x.is_cuda else "CPU"
+    return squared.argKmin(k, dim=1, backend=backend).reshape(len(x), k).long()
+
+
+def neighbours(x, k, block_size=None, *, backend="native"):
+    """
+    k nearest neighbours of each point, with distances differentiable in x.
+
+    Choosing the neighbours is discrete, so gradients flow only through the
+    distances to the chosen points.
+    """
     n = len(x)
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
-    if block_size is None:
-        # Keep the distance table within 64 MiB, down to a single query.
-        block_size = max(1, (64 * 1024**2) // (n * x.element_size()))
-    if block_size <= 0:
-        raise ValueError("knn_block_size must be positive")
     with torch.no_grad():
-        # Direct differences keep close neighbours distinguishable even
-        # when one far-away point dominates the diameter of the cloud.
-        rows = []
-        values = []
-        for queries in x.split(block_size):
-            distances = torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
-            nearest = distances.topk(k, largest=False)
-            rows.append(nearest.indices)
-            if not x.requires_grad:
-                values.append(nearest.values)
-            del distances
-        j = torch.cat(rows)
-        if values:
-            return torch.cat(values), j
+        if backend == "native":
+            j = _native_indices(x, k, block_size)
+        elif backend == "keops":
+            if block_size is not None:
+                raise ValueError("knn_block_size applies only to native search")
+            j = _keops_indices(x, k)
+        else:
+            raise ValueError("Expected knn_backend='native' or 'keops'")
     return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
 
 
