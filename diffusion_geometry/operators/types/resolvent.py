@@ -225,8 +225,8 @@ class ShiftedResolvent(_CheckedEnergy):
         elif isinstance(k, bool) or not isinstance(k, Integral) or not 1 <= k <= n:
             raise ValueError(f"k must be a positive integer at most the retained rank ({n}).")
 
-        # For small spaces or nearly complete spectra, diagonalise H directly.
-        if n <= 16 or k >= n - 1:
+        # ARPACK needs k < n, and its complex Hermitian path needs k < n - 1.
+        if k >= n - 1:
             solver = "dense"
             values, vectors = self._full_spectrum()
             values, vectors = values[:k], vectors[:, :k]

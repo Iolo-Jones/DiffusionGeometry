@@ -54,8 +54,26 @@ shift open. Iterative results can vary slightly between runs.
 
 ## How much memory does a local pairing need?
 
-Run `python -m benchmarks.graph_pairing`. On the example with 4,000
-vertices and 16 features, ten rows of an existing walk peaked at 0.031 MiB
-of traced allocations. All rows took 7.85 MiB and the edge-list calculation
-took 12.44 MiB. Construction is measured separately. These are allocations
-during each call, excluding the inputs and other process memory.
+Run `python -m benchmarks.graph_pairing`. On an AMD EPYC 9V74 with NumPy
+2.3.5, 4,000 vertices, eight steps per vertex and 16 float64 features,
+the edge list gave these medians over seven runs. Peak traced allocations
+were measured separately and exclude inputs.
+
+| Outer product budget | Time (ms) | Peak (MiB) |
+|---|---:|---:|
+| 256 KiB | 31.4 | 9.9 |
+| 1 MiB | 27.5 | 10.8 |
+| 4 MiB | 33.7 | 15.0 |
+| 16 MiB | 44.3 | 31.5 |
+| One pass | 53.4 | 95.4 |
+
+One product per edge costs 32,000 × 16² × 8 bytes before summation.
+The 1 MiB default bounds this temporary while keeping loop overhead low
+here. Cache size, memory bandwidth and feature count affect the trade-off.
+Set `block_bytes=None` to try one pass. Scalar inputs already fit in
+one block at every setting above.
+
+On the existing walk, replacing the per-row loop with grouped sums took
+all rows from 42 to 30 ms for 16 features and 34 to 0.45 ms for scalars.
+For ten rows with 16 features, setup cost increased time from 0.11 to
+0.18 ms. These timings describe one machine.

@@ -28,3 +28,14 @@ def test_inclusion_and_forbidden_edge():
     assert h.shape == (0, 0)
     with pytest.raises(ValueError, match="missing"):
         segment.pullback_matrices(path, [0, 2])
+
+
+def test_permutation_of_several_weighted_triangles():
+    adjacency = sparse.csr_matrix([[0, 1, 2, 3], [1, 0, 4, 5], [2, 4, 0, 6], [3, 5, 6, 0]])
+    graph = GraphComplex.from_adjacency(adjacency)
+    pulls = graph.pullback_matrices(graph, [2, 0, 3, 1])
+    for degree in (0, 1):
+        d = graph.d(degree)
+        assert (d @ pulls[degree] - pulls[degree + 1] @ d).nnz == 0
+    # At vertex 0 of (0, 1, 2) the two outgoing rates are 1/12 and 2/12.
+    assert graph.weights[2][0] == pytest.approx((6 / 42) * (1 / 12) * (2 / 12))

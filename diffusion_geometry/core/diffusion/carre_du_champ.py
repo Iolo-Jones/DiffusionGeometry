@@ -2,6 +2,7 @@ from opt_einsum import contract
 # from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
 import numpy as np
 from numpy.linalg import det
+from scipy import sparse
 
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices, get_wedge_basis_indices
 
@@ -92,7 +93,8 @@ def carre_du_champ_knn(
 
 
 def carre_du_champ_graph(
-    f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True
+    f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True,
+    *, block_bytes=1024**2,
 ):
     """
     Pair changes of two functions on a graph given as a list of edges.
@@ -115,44 +117,62 @@ def carre_du_champ_graph(
         Centre on the mean cᵢ(f) = Pf(i) for covariance between destinations.
         Set to False for changes from the starting value cᵢ(f) = f(i).
 
+    block_bytes : int or None, optional
+        Budget for temporary outer products, in bytes (default 1 MiB).
+        Process at least one edge at a time. None processes all edges at once.
+
     Returns
     -------
     ndarray, shape (n, *F, *H)
         Pairing of every component of f with every component of h.
     """
     neighbours, vertices = edge_index
-    probabilities = np.asarray(diffusion_kernel)
+    n = len(f)
+    dtype = np.result_type(f.dtype, h.dtype, np.asarray(diffusion_kernel).dtype, np.float32)
+    # Group steps by starting vertex, summing probabilities of parallel edges.
+    transition = sparse.csr_matrix(
+        (np.asarray(diffusion_kernel, dtype=dtype), (vertices, neighbours)), shape=(n, n)
+    )
+    return _graph_pairing(f, h, transition, np.arange(n), bandwidths,
+                          use_mean_centres, block_bytes)
 
-    # Promote integers before subtraction. Flatten component axes only.
-    dtype = np.result_type(f.dtype, h.dtype, probabilities.dtype, np.float32)
-    n = f.shape[0]
-    f_flat = f.astype(dtype, copy=False).reshape(n, -1)
-    h_flat = h.astype(dtype, copy=False).reshape(n, -1)
 
-    def centres(values):
-        if not use_mean_centres:
-            return values
-        means = np.zeros_like(values)
-        np.add.at(means, vertices, probabilities[:, None] * values[neighbours])
-        return means
+def _graph_pairing(f, h, transition, rows, bandwidths, use_mean_centres, block_bytes):
+    """Row r of transition describes a step from vertex rows[r]."""
+    dtype = np.result_type(f.dtype, h.dtype, transition.dtype, np.float32)
+    x = f.reshape(len(f), int(np.prod(f.shape[1:])))
+    y = h.reshape(len(h), int(np.prod(h.shape[1:])))
+    centre_f = transition @ x if use_mean_centres else x[rows]
+    centre_h = transition @ y if use_mean_centres else y[rows]
+    pairing = np.zeros((len(rows), x.shape[1], y.shape[1]), dtype=dtype)
 
-    centre_f, centre_h = centres(f_flat), centres(h_flat)
-    pairing = np.zeros((n, f_flat.shape[1], h_flat.shape[1]), dtype=dtype)
+    # A single vectorised pass can require E × dim(f) × dim(h) entries.
+    # Split only the edge axis, keeping each block in CSR order.
+    size = max(1, transition.nnz)
+    if block_bytes is not None:
+        if not isinstance(block_bytes, (int, np.integer)) or block_bytes <= 0:
+            raise ValueError("block_bytes must be a positive integer or None")
+        product_bytes = dtype.itemsize * x.shape[1] * y.shape[1]
+        size = max(1, int(block_bytes) // max(1, product_bytes))
 
-    # Accumulate P[i,j] df ⊗ dh at i. Block the edges so their temporary
-    # outer products take about 4 MiB, or one product if that is larger.
-    product_bytes = dtype.itemsize * f_flat.shape[1] * h_flat.shape[1]
-    block_size = max(1, (4 * 1024**2) // max(1, product_bytes))
-    for start in range(0, len(probabilities), block_size):
-        edges = slice(start, start + block_size)
-        i, j = vertices[edges], neighbours[edges]
-        df = f_flat[j] - centre_f[i]
-        dh = h_flat[j] - centre_h[i]
-        df *= probabilities[edges, None]
-        np.add.at(pairing, i, df[:, :, None] * dh[:, None, :])
+    starts = np.repeat(np.arange(len(rows)), np.diff(transition.indptr))
+    for start in range(0, transition.nnz, size):
+        edges = slice(start, start + size)
+        i, j = starts[edges], transition.indices[edges]
+        # Subtract before multiplying to avoid cancellation. Promote unsigned
+        # values before subtraction so downward steps have negative increments.
+        df = np.subtract(x[j], centre_f[i], dtype=dtype)
+        dh = np.subtract(y[j], centre_h[i], dtype=dtype)
+        df *= transition.data[edges, None]
+        products = df[:, :, None] * dh[:, None, :]
+
+        # Sum contiguous runs of equal starting vertices. A row can span blocks.
+        offsets = np.r_[0, np.flatnonzero(np.diff(i)) + 1]
+        pairing[i[offsets]] += np.add.reduceat(products, offsets, axis=0)
+        del products
 
     pairing /= 2 if bandwidths is None else 2 * np.asarray(bandwidths)[:, None, None]
-    return pairing.reshape((n,) + f.shape[1:] + h.shape[1:])
+    return pairing.reshape((len(rows),) + f.shape[1:] + h.shape[1:])
 
 
 def gamma_compound(gamma_coords, k):
