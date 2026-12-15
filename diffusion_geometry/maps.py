@@ -19,13 +19,6 @@ def _point_values(values, n):
     return values
 
 
-def _measure(space):
-    weights = np.asarray(space.measure, dtype=float)
-    if weights.shape != (space.n,) or not np.all(np.isfinite(weights) & (weights >= 0)):
-        raise ValueError("Expected one finite nonnegative weight per point.")
-    return weights
-
-
 class IndexMap:
     """
     A map F : X → Y specified by one target index per source point.
@@ -70,7 +63,7 @@ class IndexMap:
     def pushforward_measure(self) -> np.ndarray:
         """Return the mass ν(y) = ∑_{F(x)=y} μ_X(x) at each of the target.n points."""
         return np.bincount(
-            self.indices, weights=_measure(self.source), minlength=self.target.n
+            self.indices, weights=self.source.measure, minlength=self.target.n
         )
 
     def compression_bound(self) -> float:
@@ -82,7 +75,7 @@ class IndexMap:
         point of zero target weight gives infinity.
         """
         mass = self.pushforward_measure()
-        weights = _measure(self.target)
+        weights = self.target.measure
         if np.any((weights == 0) & (mass > 0)):
             return np.inf
         positive = weights > 0
@@ -92,7 +85,7 @@ class IndexMap:
         """Sum μ_X(x) g(x) over each fibre, then divide by its chosen mass."""
         values = _point_values(values, self.source.n)
         axes = (1,) * (values.ndim - 1)
-        weighted = values * _measure(self.source).reshape((-1,) + axes)
+        weighted = values * self.source.measure.reshape((-1,) + axes)
         sums = np.zeros((self.target.n,) + values.shape[1:], dtype=weighted.dtype)
         np.add.at(sums, self.indices, weighted)
         divisor = denominator.reshape((-1,) + axes)
@@ -107,7 +100,7 @@ class IndexMap:
         At a zero-weight target point we return zero if its preimage
         has zero mass too. Otherwise no adjoint on L² classes exists.
         """
-        weights = _measure(self.target)
+        weights = self.target.measure
         if np.any((weights == 0) & (self.pushforward_measure() > 0)):
             raise ValueError("Positive source mass maps to a zero-weight target point.")
         return self._normalised_fibre_sum(values, weights)
@@ -138,7 +131,7 @@ class IndexMap:
         """
         source, target = self.source, self.target
         measured_basis = self.pullback_values(target.function_basis)
-        load = source.function_basis.conj().T @ (_measure(source)[:, None] * measured_basis)
+        load = source.function_basis.conj().T @ (source.measure[:, None] * measured_basis)
         return _projected_pullback(source.function_space, target.function_space, load)
 
     @cached_property
@@ -212,7 +205,7 @@ class IndexMap:
             _coefficient_basis(self.source),
             self.pullback_values(_coefficient_basis(self.target)),
             pairings,
-            _measure(self.source),
+            self.source.measure,
         )
         return _projected_pullback(source_space, target_space, load)
 
@@ -256,7 +249,7 @@ class IndexMap:
         the source projection discards the entire image.
         """
         samples = self.pullback_values(self.target.function_basis)
-        image_gram = samples.conj().T @ (_measure(self.source)[:, None] * samples)
+        image_gram = samples.conj().T @ (self.source.measure[:, None] * samples)
         return _squared_norm(self.target.function_space.gram, image_gram)
 
     def edge_stretch_bound(self, source_walk: SparseWalk, target_walk: SparseWalk) -> float:
@@ -366,7 +359,7 @@ class AlongMap:
 
     def _integrated_metric(self, metric):
         x = self.mapping.source
-        return _integrated_pairings(_coefficient_basis(x), _coefficient_basis(x), metric, _measure(x))
+        return _integrated_pairings(_coefficient_basis(x), _coefficient_basis(x), metric, x.measure)
 
     @cached_property
     def gram(self):

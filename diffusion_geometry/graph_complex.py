@@ -8,16 +8,36 @@ from .utils.indices import validate_indices
 
 
 def _triangles(edges, n):
-    """For each edge i < j, find common neighbours k > j to avoid repeats."""
-    higher_neighbours = [set() for _ in range(n)]
-    for i, j in edges:
-        higher_neighbours[i].add(j)
-    triangles = [
-        (i, j, k)
-        for i, j in edges
-        for k in sorted(higher_neighbours[i] & higher_neighbours[j])
-    ]
-    return np.asarray(triangles, dtype=np.intp).reshape(-1, 3)
+    """
+    List the triangles i < j < k of a graph, in lexicographic order.
+
+    edges : array of undirected edges (i, j) with i < j, sorted lexicographically.
+    """
+    # Point each edge towards its endpoint of higher degree. A hub then has
+    # few outgoing edges, so the number of two-step paths a → b → c below
+    # stays near E^(3/2) instead of growing with the square of the hub degree.
+    degree = np.bincount(edges.ravel(), minlength=n)
+    rank = np.lexsort((np.arange(n), degree)).argsort()
+    i, j = edges.T
+    flip = rank[i] > rank[j]
+    a, b = np.where(flip, j, i), np.where(flip, i, j)
+    order = np.argsort(a, kind="stable")
+    a, b = a[order], b[order]
+    starts = np.searchsorted(a, np.arange(n + 1))
+
+    # Follow each edge a → b by every edge b → c out of b.
+    counts = starts[b + 1] - starts[b]
+    first = np.repeat(np.arange(len(a)), counts)
+    offsets = np.arange(len(first)) - np.repeat(np.cumsum(counts) - counts, counts)
+    second = starts[b][first] + offsets
+    a, b, c = a[first], b[first], b[second]
+
+    # Keep the paths closed by an edge between a and c.
+    keys = i * n + j
+    closing = np.minimum(a, c) * n + np.maximum(a, c)
+    closed = np.isin(closing, keys)
+    faces = np.sort(np.column_stack((a, b, c))[closed], axis=1)
+    return faces[np.lexsort(faces.T[::-1])].astype(np.intp).reshape(-1, 3)
 
 
 def _incidence(columns, signs, width):
@@ -31,21 +51,18 @@ def _incidence(columns, signs, width):
 
 class GraphComplex:
     """
-    Graph diffusion geometry for a reversible walk, through degree two.
+    Exterior calculus on the vertices, edges and triangles of a graph.
 
-    The walk determines the inner products. The squared norm of d₀f is
-    the integral of Γ(f, f), and the function Laplacian is −L.
+    Functions live on vertices, 1-forms on directed edges and 2-forms on
+    triangles. The random walk supplies the inner products, so that
+    ‖d₀f‖² = ∫ Γ(f, f) dμ and the function Laplacian is minus the walk
+    generator.
 
-    Compare simplicial cochains on the clique complex. A simplicial
-    1-cochain changes sign when an edge is reversed. Here α(i,j) and
-    α(j,i) are independent. Apply the simplicial coboundary to their
-    difference to get d₁α, storing the circulation once at each base
-    vertex. Thus an antisymmetric field gives twice its usual simplicial
-    circulation, and a symmetric field gives zero.
-
-    A path i—j—k gives us no reading on k—i unless that edge exists.
-    Using only closed triangles makes the second operation depend entirely
-    on available edge values. The circulation of a gradient is always zero.
+    A 1-form α has a separate value on each direction of an edge,
+    α(i, j) and α(j, i). Its gradient part only depends on the difference
+    α(i, j) - α(j, i), so the exterior derivative d₁ sums that difference
+    around each triangle. A gradient d₀f has zero circulation, d₁d₀ = 0.
+    Only triangles whose three edges exist are used.
 
     Parameters
     ----------
@@ -148,6 +165,19 @@ class GraphComplex:
             raise ValueError("A source edge maps to a missing target edge.")
         return numbers - 1
 
+    def _triangle_numbers(self, faces):
+        """Positions in self.triangles of the sorted triangles `faces`."""
+        # A sorted triangle (a, b, c) is determined by its edge (a, b) and c.
+        def keys(t):
+            return self._edge_columns(t[:, 0], t[:, 1]) // 2 * len(self.weights[0]) + t[:, 2]
+
+        own = keys(self.triangles)
+        query = keys(faces)
+        position = np.searchsorted(own, query)
+        if np.any(position == len(own)) or np.any(own[position] != query):
+            raise ValueError("A source triangle maps to a missing target triangle.")
+        return position
+
     def d(self, k):
         """
         Return the CSR matrix of dₖ from degree k to degree k+1.
@@ -238,8 +268,7 @@ class GraphComplex:
         images = sigma[self.triangles]
         faces = np.sort(images, axis=1)
         keep = np.flatnonzero((np.diff(faces, axis=1) > 0).all(axis=1))
-        triangle_index = {tuple(face): j for j, face in enumerate(target.triangles)}
-        indices = np.array([triangle_index[tuple(face)] for face in faces[keep]], dtype=int)
+        indices = target._triangle_numbers(faces[keep])
 
         # The rank of each image in its sorted triple gives the target base.
         # Cyclic permutations preserve orientation and reversals flip it.

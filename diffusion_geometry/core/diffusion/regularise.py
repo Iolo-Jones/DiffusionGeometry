@@ -1,5 +1,3 @@
-from functools import partial
-
 import numpy as np
 
 
@@ -34,54 +32,47 @@ def regularise_diffusion(
     return x_reg_flat.reshape(x.shape)
 
 
-def _bandlimit_basis(u: np.ndarray, measure: np.ndarray) -> np.ndarray:
-    """Orthonormalise the columns of U for ⟨f, g⟩ = ∑ᵢ μᵢ fᵢ* gᵢ."""
-    gram = u.conj().T @ (measure[:, None] * u)
-    if np.allclose(gram, np.eye(u.shape[1]), atol=1e-12, rtol=1e-12):
-        return u
-
-    # If √W U = Q Σ V*, then B = U V Σ⁻¹ satisfies B* W B = I.
-    # Keep every numerically independent direction, even if μ is rescaled.
-    weighted_basis = np.sqrt(measure)[:, None] * u
-    _, singular_values, vh = np.linalg.svd(weighted_basis, full_matrices=False)
-    roundoff = max(u.shape) * np.finfo(singular_values.dtype).eps
-    keep = singular_values > roundoff * singular_values.max(initial=0)
-    return (u @ vh[keep].conj().T) / singular_values[keep]
-
-
-def _project(x, *, basis, measure):
-    """Project each signal onto the weighted orthonormal basis B."""
-    signals = x.reshape(basis.shape[0], -1)
-    coefficients = basis.conj().T @ (measure[:, None] * signals)
-    return (basis @ coefficients).reshape(x.shape)
-
-
 def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
-    """Prepare the basis once and return the map x ↦ B B* W x."""
-    return partial(_project, basis=_bandlimit_basis(u, measure), measure=measure)
+    """
+    Return the map x ↦ x_reg that projects x onto the span of the columns
+    of u, orthogonally in L²(μ). Precomputes everything that does not depend on x.
+
+    With W = diag(μ), the projection is u (u* W u)⁺ u* W = u pinv(√W u) √W.
+    The pseudo-inverse handles bases that are not orthonormal for μ, or are
+    linearly dependent.
+    """
+    root = np.sqrt(measure)[:, None]
+    dual = np.linalg.pinv(root * u) * root.T  # [n0, n]
+
+    def project(x):
+        x_flat = x.reshape(u.shape[0], -1)
+        return (u @ (dual @ x_flat)).reshape(x.shape)
+
+    return project
 
 
 def regularise_bandlimit(
     x: np.ndarray, u: np.ndarray, measure: np.ndarray
 ) -> np.ndarray:
     """
-    Smooth a signal by keeping its projection onto the chosen functions.
-
-    If the only function is constant, this replaces every value by the
-    weighted mean. With several functions we fit them simultaneously.
+    Regularise x by projecting onto the span of the coefficient functions.
 
     Parameters
     ----------
-    x : ndarray, shape (n, ...)
-        Signals with the sample points on the first axis.
-    u : ndarray, shape (n, m)
-        Values of the m functions at the sample points. Columns may overlap.
-    measure : ndarray, shape (n,)
-        Nonnegative masses μᵢ defining W = diag(μ).
+    x : array
+        Input signal.
+        Shape: [n, ...]
+    u : array
+        Coefficient functions φ_i.
+        Shape: [n, n0]
+    measure : array
+        Measure μ.
+        Shape: [n]
 
     Returns
     -------
-    ndarray
-        The weighted projection U (U* W U)⁺ U* W x, with the same shape as x.
+    x_reg : array
+        Bandlimited signal.
+        Shape: [n, ...]
     """
     return bandlimit_projection(u, measure)(x)
