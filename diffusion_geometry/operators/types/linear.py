@@ -251,7 +251,7 @@ class LinearOperator:
             have zero energy. Sparse input requires diagonal G.
         k : int, optional
             Number of lowest modes for shift-invert. Defaults to all retained
-            modes. Small or nearly full problems use dense diagonalisation.
+            modes. Requesting all or all but one uses a dense solve.
         shift : float, optional
             Required for shift-invert. Positive θ maps λ to 1/(λ + θ),
             so the lowest modes become the largest. We undo this change
