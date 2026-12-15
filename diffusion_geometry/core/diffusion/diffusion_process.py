@@ -333,7 +333,7 @@ def compute_eigenfunction_basis(
     if n0_eff < n:
         _, vectors = eigsh(K_sym, n0_eff, which="LA", tol=1e-2)
     else:
-        _, vectors = np.linalg.eigh(K_sym.toarray())
+        _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
 
     # Orthonormalise for the probability measure dᵢ / ∑ dᵢ. Dividing by
     # a single sample instead would fail on disconnected graphs.

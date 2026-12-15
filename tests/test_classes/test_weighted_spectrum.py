@@ -40,3 +40,14 @@ def test_kernel_basis_starts_with_low_energy_even_for_negative_eigenvalues():
         dg.laplacian(0)
         assert "gamma_mixed" not in vars(dg.cache)
         assert "gamma_coords" not in vars(dg.cache)
+
+
+def test_full_basis_accepts_dense_kernel():
+    from diffusion_geometry.core import compute_eigenfunction_basis
+
+    kernel = np.array([[2., 1.], [1., 1.]])
+    degrees = kernel.sum(axis=1)
+    basis = compute_eigenfunction_basis(kernel, degrees, n0=2)
+    np.testing.assert_allclose(basis[:, 0], 1)
+    gram = basis.T @ (degrees[:, None] * basis) / degrees.sum()
+    np.testing.assert_allclose(gram, np.eye(2), atol=1e-14)
