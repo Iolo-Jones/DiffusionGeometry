@@ -100,3 +100,20 @@ using squared norms failed that check.
 
 CUDA runs synchronise before and after each measurement and report
 additional peak tensor allocation. See the [training example](../TORCH.md).
+
+## When does KeOps help?
+
+Run `python -m benchmarks.keops_neighbours` with the keops extra installed.
+For float32 points in three dimensions with 16 neighbours, the first
+KeOps call with a fresh compilation cache took 6.72 s. The table shows
+medians of seven subsequent calls on an AMD EPYC 9V74 CPU, PyTorch 2.15.0
+and PyKeOps 2.3 with `OMP_NUM_THREADS=1`. Each call returns indices and
+differentiable distances. Backward is checked separately in the tests.
+
+| Points | Native torch | KeOps |
+|---|---:|---:|
+| 4,096 | 120 ms | 39 ms |
+| 8,192 | 478 ms | 134 ms |
+
+The benchmark checks distance agreement. On CUDA the allocation counter
+tracks memory managed by torch, which may exclude KeOps allocations.

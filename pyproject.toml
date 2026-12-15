@@ -13,6 +13,7 @@ dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn"]
 
 [project.optional-dependencies]
 torch = ["torch>=2.2"]
+keops = ["torch>=2.2", "pykeops>=2.3"]
 test = ["pytest"]
 
 [tool.setuptools.packages.find]

@@ -19,11 +19,36 @@ def tune_bandwidth(entries, grid):
     return pair[0], 2 * slope
 
 
-def neighbours(x, k, block_size=None):
+def _keops_indices(x, k):
+    """Fuse squared distances with top-k. Only the selected indices survive."""
+    if x.device.type not in ("cpu", "cuda"):
+        raise ValueError("KeOps requires a CPU or CUDA tensor")
+    try:
+        from pykeops.torch import LazyTensor
+    except ImportError as exc:
+        raise ImportError("Install diffusion_geometry[keops] to use knn_backend='keops'.") from exc
+
+    with torch.no_grad():
+        points = x.contiguous()
+        queries = LazyTensor(points[:, None, :])
+        candidates = LazyTensor(points[None, :, :])
+        squared = ((queries - candidates) ** 2).sum(-1)
+        backend = "GPU" if x.is_cuda else "CPU"
+        return squared.argKmin(k, dim=1, backend=backend).reshape(len(x), k).long()
+
+
+def neighbours(x, k, block_size=None, *, backend="native"):
     """Search in row blocks, then differentiate only the selected distances."""
     n = len(x)
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
+    if backend == "keops":
+        if block_size is not None:
+            raise ValueError("knn_block_size applies only to native search")
+        j = _keops_indices(x, k)
+        return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
+    if backend != "native":
+        raise ValueError("Expected knn_backend='native' or 'keops'")
     if block_size is None:
         # Keep the distance table within 64 MiB, down to a single query.
         block_size = max(1, (64 * 1024**2) // (n * x.element_size()))
