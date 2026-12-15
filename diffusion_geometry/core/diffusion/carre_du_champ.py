@@ -2,6 +2,7 @@ from opt_einsum import contract
 # from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
 import numpy as np
 from numpy.linalg import det
+from scipy import sparse
 
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices, get_wedge_basis_indices
 
@@ -92,251 +93,182 @@ def carre_du_champ_knn(
 
 
 def carre_du_champ_graph(
-    f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True
+    f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True,
+    *, block_bytes=1024**2,
 ):
     """
-    General carré du champ computation between two arbitrary functions (General Graph).
+    Pair changes of two functions on a graph given as a list of edges.
 
-    Γ_p(f, h) = (1/2ρ) * Cov_p(f, h)
+    If the walk starts at i and visits j with probability P[i, j], then
 
-    If use_mean_centres=True, then
-    Cov_p(f, h) = E_p[(f - E_p[f])(h - E_p[h])]
-    in the local neighbourhood of each point p.
-
-    If use_mean_centres=False, then
-    Cov_p(f, h) = E_p[(f - f(p))(h - h(p))]
-    is centred at the point itself.
+        Γᵢ(f, h) = Σⱼ P[i, j] (f(j) − cᵢ(f)) (h(j) − cᵢ(h)) / (2ρᵢ).
 
     Parameters
     ----------
-    f, h : array
-        Functions with arbitrary trailing dimensions.
-        Shape: [n, ...]
-    diffusion_kernel : array
-        Diffusion weights. Assumed to be row-stochastic.
-        Shape: [num_edges]
-    edge_index : array
-        Source-target index pairs.
-        row 0: source j, row 1: target i.
-        Shape: [2, num_edges]
-    bandwidths : array, optional
-        Local bandwidths ρ.
-        Shape: [n]
-    use_mean_centres : bool
-        Whether to use local means as centres for covariance.
+    f, h : arrays, shapes (n, *F) and (n, *H)
+        Measurements on the n vertices. Trailing axes index components.
+    diffusion_kernel : array, shape (num_edges,)
+        Probabilities P[i, j], summing to one for each starting vertex i.
+    edge_index : array, shape (2, num_edges)
+        Each column is (j, i). The neighbour j contributes to the sum at i.
+    bandwidths : array, shape (n,), optional
+        Positive time scale ρᵢ at each vertex, defaulting to one.
+    use_mean_centres : bool, default True
+        Centre on the mean cᵢ(f) = Pf(i) for covariance between destinations.
+        Set to False for changes from the starting value cᵢ(f) = f(i).
+
+    block_bytes : int or None, optional
+        Budget for temporary outer products, in bytes (default 1 MiB).
+        Process at least one edge at a time. None processes all edges at once.
 
     Returns
     -------
-    cdc : array
-        carré du champ (covariance) field.
-        Shape: [n, f_shape, h_shape]
+    ndarray, shape (n, *F, *H)
+        Pairing of every component of f with every component of h.
     """
-    # Unlike the kNN version which uses a specialised einsum contraction to avoid
-    # memory explosion, this graph version must explicitly compute the outer product
-    # per edge ([E, D, D]) before aggregating.
+    neighbours, vertices = edge_index
+    n = len(f)
+    dtype = np.result_type(f.dtype, h.dtype, np.asarray(diffusion_kernel).dtype, np.float32)
+    # Group steps by starting vertex, summing probabilities of parallel edges.
+    transition = sparse.csr_matrix(
+        (np.asarray(diffusion_kernel, dtype=dtype), (vertices, neighbours)), shape=(n, n)
+    )
+    return _graph_pairing(f, h, transition, np.arange(n), bandwidths,
+                          use_mean_centres, block_bytes)
 
-    n = f.shape[0]
-    num_edges = diffusion_kernel.shape[0]
-    f_shape = f.shape[1:]
-    h_shape = h.shape[1:]
 
-    # Flatten f and h to 2D
-    f_flat = f.reshape(n, -1)  # [n, f_flat]
-    h_flat = h.reshape(n, -1)  # [n, h_flat]
+def _graph_pairing(f, h, transition, rows, bandwidths, use_mean_centres, block_bytes):
+    """Row r of transition describes a step from vertex rows[r]."""
+    dtype = np.result_type(f.dtype, h.dtype, transition.dtype, np.float32)
+    x = f.reshape(len(f), int(np.prod(f.shape[1:])))
+    y = h.reshape(len(h), int(np.prod(h.shape[1:])))
+    centre_f = transition @ x if use_mean_centres else x[rows]
+    centre_h = transition @ y if use_mean_centres else y[rows]
+    pairing = np.zeros((len(rows), x.shape[1], y.shape[1]), dtype=dtype)
 
-    # Unpack edges (j -> i)
-    src, tgt = edge_index[0], edge_index[1]
+    # A single vectorised pass can require E × dim(f) × dim(h) entries.
+    # Split only the edge axis, keeping each block in CSR order.
+    size = max(1, transition.nnz)
+    if block_bytes is not None:
+        if not isinstance(block_bytes, (int, np.integer)) or block_bytes <= 0:
+            raise ValueError("block_bytes must be a positive integer or None")
+        product_bytes = dtype.itemsize * x.shape[1] * y.shape[1]
+        size = max(1, int(block_bytes) // max(1, product_bytes))
 
-    # Get neighbour values
-    nbrs_f = f_flat[src]  # [num_edges, f_flat]
-    nbrs_h = h_flat[src]  # [num_edges, h_flat]
+    starts = np.repeat(np.arange(len(rows)), np.diff(transition.indptr))
+    for start in range(0, transition.nnz, size):
+        edges = slice(start, start + size)
+        i, j = starts[edges], transition.indices[edges]
+        # Subtract before multiplying to avoid cancellation. Promote unsigned
+        # values before subtraction so downward steps have negative increments.
+        df = np.subtract(x[j], centre_f[i], dtype=dtype)
+        dh = np.subtract(y[j], centre_h[i], dtype=dtype)
+        df *= transition.data[edges, None]
+        products = df[:, :, None] * dh[:, None, :]
 
-    if use_mean_centres:
-        # Compute local means E_i[f] and E_i[h] via scatter add
-        # We assume diffusion_kernel contains the weights w_{ji}
-        w_f = nbrs_f * diffusion_kernel[:, None]
-        w_h = nbrs_h * diffusion_kernel[:, None]
+        # Sum contiguous runs of equal starting vertices. A row can span blocks.
+        offsets = np.r_[0, np.flatnonzero(np.diff(i)) + 1]
+        pairing[i[offsets]] += np.add.reduceat(products, offsets, axis=0)
+        del products
 
-        means_f = np.zeros_like(f_flat)
-        np.add.at(means_f, tgt, w_f)  # [n, f_flat]
-
-        means_h = np.zeros_like(h_flat)
-        np.add.at(means_h, tgt, w_h)  # [n, h_flat]
-
-        # Differences (f_j - E_i[f]) and (h_j - E_i[h])
-        # We gather the computed means back to the edges to subtract
-        diff_f = nbrs_f - means_f[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - means_h[tgt]  # [num_edges, h_flat]
-    else:
-        # Differences (f_j - f_i) and (h_j - h_i)
-        diff_f = nbrs_f - f_flat[tgt]  # [num_edges, f_flat]
-        diff_h = nbrs_h - h_flat[tgt]  # [num_edges, h_flat]
-
-    # Covariance Cov(f_i, h_j): [n, f_flat, h_flat]
-    # We calculate the weighted outer product per edge: w_e * (diff_f * diff_h^T)
-    # Shape: [num_edges, f_flat, 1] * [num_edges, 1, h_flat] * [num_edges, 1, 1]
-    terms = (diff_f[:, :, None] * diff_h[:, None, :]) * \
-        diffusion_kernel[:, None, None]
-
-    # Flatten the feature dimensions to aggregate efficiently: [num_edges, f_flat * h_flat]
-    out_dim = f_flat.shape[1] * h_flat.shape[1]
-    terms_flat = terms.reshape(num_edges, out_dim)
-
-    # Aggregate edges to nodes
-    cdc_flat = np.zeros((n, out_dim), dtype=terms.dtype)
-    np.add.at(cdc_flat, tgt, terms_flat)
-
-    if bandwidths is None:
-        cdc_flat /= 2
-    else:
-        cdc_flat /= (
-            2 * bandwidths[:, None]
-        )  # Note: bandwidths is [n], need [n, 1] for broadcast
-
-    # Reshape result to [n, (f_shape), (h_shape)]
-    result_shape = (n,) + f_shape + h_shape
-    return cdc_flat.reshape(result_shape)
+    pairing /= 2 if bandwidths is None else 2 * np.asarray(bandwidths)[:, None, None]
+    return pairing.reshape((len(rows),) + f.shape[1:] + h.shape[1:])
 
 
 def gamma_compound(gamma_coords, k):
     """
-    Compute the k-th compound matrix submatrices and their determinants for each point.
+    Pair coordinate k-forms by taking k × k minors of Γ.
 
     Parameters
     ----------
     gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
+        Pairings Γ(dxᵢ, dyₐ) at each point. For a single frame, x = y.
+        Shape: [n, d, e]
     k : int
         Form degree.
 
     Returns
     -------
     submatrices : array
-        k×k submatrices for each point and combination pair.
-        Shape: [n, Ck, Ck, k, k] where Ck = comb(d, k)
+        Γ[I, J] for increasing k-tuples I and J in lexicographic order.
+        Shape: [n, comb(d, k), comb(e, k), k, k]
     dets : array
-        k-th compound matrix determinant for each point det(Γ(x_J, x_{J'})).
-        Shape: [n, Ck, Ck]
-        Entry [p, a, b] is det(Γ[p][J_a, J_b]) where J_a, J_b are
-        k-combinations of {0,...,d-1} in lex order.
+        Each determinant pairs the wedge products dx_I and dy_J.
+        Shape: [n, comb(d, k), comb(e, k)]
     """
-    n, d, _ = gamma_coords.shape
+    n, d, e = gamma_coords.shape
 
+    # The empty determinant is one. Each 1 × 1 minor is its only entry.
     if k == 0:
-        # Convention: 0th compound = 1
-        submatrices = np.empty((n, 1, 1, 0, 0))  # empty 0×0 matrices
-        dets = np.ones((n, 1, 1), dtype=gamma_coords.dtype)
-        return submatrices, dets
-
+        submatrices = np.empty((n, 1, 1, 0, 0), dtype=gamma_coords.dtype)
+        return submatrices, np.ones((n, 1, 1), dtype=gamma_coords.dtype)
     if k == 1:
-        # 1st compound is just the original matrix
-        submatrices = gamma_coords[:, :, :, None, None]  # (n, d, d, 1, 1)
-        dets = gamma_coords  # (n, d, d)
-        return submatrices, dets
+        return gamma_coords[..., None, None], gamma_coords
 
-    if k == d:
-        # dth compound = determinant of the whole matrix
-        submatrices = gamma_coords[:, None, None, :, :]  # (n, 1, 1, d, d)
-        dets = np.linalg.det(gamma_coords).reshape(n, 1, 1)
-        return submatrices, dets
+    # In top degree a square pairing has just one minor, the whole matrix.
+    if k == d == e:
+        return gamma_coords[:, None, None], det(gamma_coords)[:, None, None]
 
-    idx = get_wedge_basis_indices(d, k)  # (Ck, k)
-    Ck = idx.shape[0]
-
-    # Slice out [n, Ck, Ck] lots of k×k submatrices
-    rows_taken = np.take(gamma_coords, idx, axis=1)  # (n, Ck, k, d)
-    cols_taken = np.take(rows_taken, idx, axis=3)  # (n, Ck, k, Ck, k)
-    submatrices = np.moveaxis(cols_taken, 2, -2)  # (n, Ck, Ck, k, k)
-
-    dets = det(submatrices.reshape(-1, k, k))  # (n*Ck*Ck,)
-    dets = dets.reshape(n, Ck, Ck)
-
-    return submatrices, dets
+    # Choose the row and column tuples independently. Keep the two
+    # k-indices last so det sees a batch of square matrices.
+    rows = get_wedge_basis_indices(d, k)
+    columns = get_wedge_basis_indices(e, k)
+    submatrices = gamma_coords[:, rows[:, None, :, None], columns[None, :, None, :]]
+    return submatrices, det(submatrices)
 
 
 def gamma_02(gamma_coords):
     """
-    Create expanded carré du champ tensor for full (0,2)-tensors.
-
-    This creates the tensor used in g^{(0,2)} computations, representing all
-    pairwise combinations of coordinate indices.
-
-    Γ_{0,2}(dx_j ⊗ dx_J, dx_k ⊗ dx_K) = Γ(x_j, x_k) Γ(x_J, x_{K})
+    Pair tensor products one factor at a time.
 
     Parameters
     ----------
     gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
+        Coordinate pairings Γ(dxᵢ, dyₐ) at each point.
+        Shape: [n, d, e]
 
     Returns
     -------
     gamma_02 : array
-        Expanded Γ matrix where gamma_02[p, j ⊗ k, J ⊗ K] =
-        Γ(x_j, x_J) Γ(x_k, x_K) with indices flattened.
-        Shape: [n, d*d, d*d]
+        Entry (ij, ab) pairs dxᵢ ⊗ dxⱼ with dyₐ ⊗ dyᵦ.
+        Shape: [n, d*d, e*e]
     """
-    n, d, _ = gamma_coords.shape
+    n, d, e = gamma_coords.shape
 
-    # Γ_p(x_j, x_J) Γ_p(x_k, x_K)
-    # Shape: (n, d, d), (n, d, d) -> (n, d, d, d, d)
-    # p: point index, j, J, k, K: coordinate indices
-    expanded = contract("pjJ,pkK->pjkJK", gamma_coords, gamma_coords)
-
-    # Reshape to (n, d^2, d^2) format
-    expanded = expanded.reshape(n, d * d, d * d)
-
-    return expanded
+    # At point p, multiply Γ(i, a) by Γ(j, b). Group the two x indices
+    # and the two y indices so each pair flattens to one tensor index.
+    products = contract("pia,pjb->pijab", gamma_coords, gamma_coords)
+    return products.reshape(n, d * d, e * e)
 
 
 def gamma_02_sym(gamma_coords):
     """
-    Compute the symmetric part of the coordinate carré du champ matrix with proper
-    weighting for off-diagonal elements in the inner product.
-
-    For symmetric tensors, off-diagonal basis elements should contribute
-    twice as much to the inner product to account for both (i,j) and (j,i)
-    positions in the full tensor.
+    Pair symmetric tensors stored by their upper triangular entries.
 
     Parameters
     ----------
     gamma_coords : array
-        Coordinate carré du champ matrices at each point Γ(x_i, x_j).
-        Shape: [n, d, d]
+        Coordinate pairings Γ(dxᵢ, dyₐ) at each point.
+        Shape: [n, d, e]
 
     Returns
     -------
     sym_gamma : array
-        Symmetric Γ matrix with proper off-diagonal weighting.
-        Shape: [n, d_sym, d_sym] where d_sym = d * (d + 1) / 2
+        Pairings of symmetric basis elements, including both copies of
+        each off-diagonal entry.
+        Shape: [n, d*(d+1)/2, e*(e+1)/2]
     """
-    d = gamma_coords.shape[1]
-    sym_idx = get_symmetric_basis_indices(d)
+    _, d, e = gamma_coords.shape
+    i, j = get_symmetric_basis_indices(d).T
+    a, b = get_symmetric_basis_indices(e).T
 
-    j1 = sym_idx[:, 0]
-    j2 = sym_idx[:, 1]
+    def pairing(rows, columns):
+        return gamma_coords[:, rows[:, None], columns]
 
-    gamma_j1k1 = gamma_coords[:, j1, :][:, :, j1]
-    gamma_j2k2 = gamma_coords[:, j2, :][:, :, j2]
-    gamma_j1k2 = gamma_coords[:, j1, :][:, :, j2]
-    gamma_j2k1 = gamma_coords[:, j2, :][:, :, j1]
+    # Average the two ways of pairing the factors, (i,a)(j,b) and (i,b)(j,a).
+    products = pairing(i, a) * pairing(j, b) + pairing(i, b) * pairing(j, a)
 
-    sym_gamma = 0.5 * (gamma_j1k1 * gamma_j2k2 + gamma_j1k2 * gamma_j2k1)
-
-    # Apply weighting factors for off-diagonal elements
-    # Create masks for diagonal vs off-diagonal basis elements
-    is_diag_row = j1 == j2
-    # Same as is_diag_row, for clarity
-    is_diag_col = sym_idx[:, 0] == sym_idx[:, 1]
-
-    # Weight matrix: 1 for diagonal-diagonal, 2 for diagonal-off-diagonal or off-diagonal-diagonal,
-    # 4 for off-diagonal-off-diagonal
-    weight_matrix = np.ones((len(sym_idx), len(sym_idx)))
-    weight_matrix[~is_diag_row, :] *= 2  # Off-diagonal rows get factor 2
-    weight_matrix[:, ~is_diag_col] *= 2  # Off-diagonal columns get factor 2
-
-    # Apply weights
-    sym_gamma = sym_gamma * weight_matrix[None, :, :]
-
-    return sym_gamma
+    # Each off-diagonal coefficient represents both orders in the full
+    # tensor. Counting both frames gives multiplicities 1, 2 or 4.
+    multiplicity = np.where(i == j, 1, 2)[:, None] * np.where(a == b, 1, 2)
+    return products * (multiplicity / 2)

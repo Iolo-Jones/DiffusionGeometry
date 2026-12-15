@@ -32,8 +32,7 @@ class MarkovTriple:
             measure: Array of shape (n,) containing pointwise integration
                 weights / stationary measure values.
             carre_du_champ: Callable implementing Γ(f, h) for arrays f
-                and h with leading point axis n. The return should have
-                the same broadcasted shape as f and h.
+                and h with leading point axis n. Pairs every component of f with each component of h.
             regularise: Optional callable that maps an input array to a
                 regularised array of the same shape.
         """
@@ -49,10 +48,10 @@ class MarkovTriple:
 
         Args:
             f: Array with leading shape (n, ...).
-            h: Array with leading shape (n, ...), broadcast-compatible with f.
+            h: Array with leading shape (n, ...).
 
         Returns:
-            Array with the broadcasted shape of f and h (leading axis n).
+            For shapes (n, *F) and (n, *H), the result has shape (n, *F, *H).
         """
         return self._cdc(f, h)
 

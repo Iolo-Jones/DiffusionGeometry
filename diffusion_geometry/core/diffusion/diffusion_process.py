@@ -288,7 +288,8 @@ def compute_eigenfunction_basis(
     u : array
         The basis of coefficient functions {φ_i}.
         Shape: [n, n0]
-        Ordered by increasing eigenvalue (complexity). φ_0 is constant.
+        Ordered by increasing diffusion energy. On a connected graph
+        the first function is constant, up to solver tolerance.
     """
 
     # Compute eigenfunctions of K via symmetric normalisation.
@@ -297,19 +298,16 @@ def compute_eigenfunction_basis(
     n = K_sym.shape[0]
     n0_eff = int(min(max(1, n0), n))
 
+    # The energy eigenvalue is 1 − λ for a transition eigenvalue λ.
+    # Both solvers return increasing λ, so reverse their columns once.
     if n0_eff < n:
-        _, eigenfunctions = eigsh(K_sym, n0_eff, which="LM", tol=1e-2)
+        _, vectors = eigsh(K_sym, n0_eff, which="LA", tol=1e-2)
     else:
-        # eigsh requires k < n; for full bases, use dense Hermitian eigendecomposition.
-        K_sym_dense = K_sym.toarray() if issparse(K_sym) else np.asarray(K_sym)
-        eigenvalues, eigenvectors = np.linalg.eigh(K_sym_dense)
-        top_idx = np.argsort(np.abs(eigenvalues))[-n0_eff:]
-        eigenfunctions = eigenvectors[:, top_idx[::-1]]
+        _, vectors = np.linalg.eigh(K_sym.toarray())
 
-    u = sym_normalisation @ eigenfunctions
-
-    # Reorder in increasing complexity and normalise so φ_0 = 1.0.
-    u = u[:, ::-1]
-    u /= u[0, 0]
-
-    return u
+    # Orthonormalise for the probability measure dᵢ / ∑ dᵢ. Dividing by
+    # a single sample instead would fail on disconnected graphs.
+    basis = (sym_normalisation @ vectors[:, ::-1]) * np.sqrt(row_sums.sum())
+    if basis[:, 0].sum() < 0:
+        basis[:, 0] *= -1
+    return basis
