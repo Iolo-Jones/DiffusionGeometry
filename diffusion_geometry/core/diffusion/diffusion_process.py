@@ -1,5 +1,5 @@
 import numpy as np
-from scipy.sparse import coo_matrix, diags
+from scipy.sparse import coo_matrix, diags, issparse
 from scipy.sparse.linalg import eigsh
 from sklearn.neighbors import NearestNeighbors
 
@@ -98,27 +98,14 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
         Estimated intrinsic dimension.
     """
 
-    xp = namespace(kernel_entries)
     if is_torch(kernel_entries):
-        # The maximising grid interval is discrete. Recompute just its
-        # two endpoints with gradients after the search.
-        with xp.no_grad():
-            averages = xp.cat([
-                xp.exp(-kernel_entries[..., None] / grid).mean((0, 1))
-                for grid in epsilons.split(8)
-            ])
-            slopes = xp.diff(averages.log()) / xp.diff(epsilons.log())
-            start = slopes.argmax()
-            epsilons = epsilons[start + xp.arange(2, device=epsilons.device)]
-    test_kernel_avg = xp.exp(-kernel_entries[..., None] / epsilons).mean(axis=(0, 1))
+        from .torch_ops import tune_bandwidth
 
-    criterion = xp.diff(xp.log(test_kernel_avg)) / xp.diff(xp.log(epsilons))
-    max_index = xp.argmax(criterion)
-
-    epsilon = epsilons[max_index]
-    dim = 2 * criterion[max_index]
-
-    return epsilon, dim
+        return tune_bandwidth(kernel_entries, epsilons)
+    averages = np.exp(-kernel_entries[..., None] / epsilons).mean(axis=(0, 1))
+    slopes = np.diff(np.log(averages)) / np.diff(np.log(epsilons))
+    start = slopes.argmax()
+    return epsilons[start], 2 * slopes[start]
 
 
 def markov_chain(

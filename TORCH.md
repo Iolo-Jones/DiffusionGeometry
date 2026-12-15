@@ -42,6 +42,12 @@ change. Cached fields and operators belong to that pass.
 For a fixed geometry and trainable observations, construct the geometry
 once outside the loop. Each new function fit can then reuse its Gram inverse.
 
+If the objective only needs the energy of one observed signal, it is
+cheaper to skip the fit and the weak matrix entirely. For example,
+`dg.measure @ dg.triple.cdc(signal, signal)` pairs the increments of a
+length-n signal directly. Pass `n_function_basis=1` when building a point
+cloud just for this calculation. The constant trial needs no eigensolve.
+
 ## Where the work goes
 
 - The exact neighbour search compares all pairs in row blocks. It uses
@@ -60,11 +66,16 @@ once outside the loop. Each new function fit can then reuse its Gram inverse.
   PyTorch lacks a backward pass for sparse LOBPCG. A trainable kernel or
   a larger requested fraction of modes uses dense `eigh`, with quadratic
   storage and cubic time. Individual eigenvectors have unstable gradients
-  near repeated eigenvalues. Supply trials for large differentiable models.
+  near repeated eigenvalues and can give NaN gradients on disconnected
+  graphs. Supply trials for large differentiable models. To learn a signal
+  on a fixed graph, compute trials once with gradients disabled.
 - On graphs, `from_edges` defaults to vertex indicators for both coordinates
   and trials. Supply both `immersion_coords` and `function_basis` to avoid
   dense identity matrices. For local Γ and Γ₂ use `SparseWalk` with a
-  sparse tensor and optional `rows`. Torch sparse operator support varies
+  sparse tensor and optional `rows`. For wide inputs, torch groups edges
+  by starting vertex and multiplies blocks of increments. This avoids
+  forming one full outer product per edge. `block_bytes` sets the switch
+  threshold, not a limit on all allocated memory. Torch sparse support varies
   by device and release, particularly backward through sparse products.
 - Direct spectra, heat flow and shifted solves act on dense retained trial
   spaces. On torch, requesting a subset of modes slices a dense spectrum.

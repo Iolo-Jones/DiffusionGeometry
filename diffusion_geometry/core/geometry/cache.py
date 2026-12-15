@@ -1,4 +1,5 @@
 from functools import cached_property, wraps
+from inspect import signature
 from typing import Tuple
 
 import numpy as np
@@ -12,8 +13,14 @@ from .geometry_engine import GeometryEngine
 
 def cache_by_degree(method):
     """Keep computed forms and operators alive only as long as their geometry."""
+    parameters = signature(method)
+
     @wraps(method)
-    def cached(self, k):
+    def cached(self, *args, **kwargs):
+        if kwargs or len(args) != 1:
+            # Preserve each public spelling (degree= or k=) and argument errors.
+            args = parameters.bind(self, *args, **kwargs).args[1:]
+        k, = args
         cache = self.__dict__.setdefault("_by_degree", {})
         key = (method, k)
         if key not in cache:

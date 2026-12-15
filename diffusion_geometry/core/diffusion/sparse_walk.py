@@ -136,8 +136,9 @@ class SparseWalk:
             destinations. A deterministic step then has zero energy even
             when it changes f.
         block_bytes : int or None, optional
-            Budget for temporary outer products, in bytes (default 1 MiB).
-            Process at least one edge per block. None processes all at once.
+            Above this many bytes of edge outer products (default 1 MiB),
+            NumPy splits the reduction into blocks and torch uses grouped
+            matrix products. None materialises all edge products at once.
 
         Returns
         -------

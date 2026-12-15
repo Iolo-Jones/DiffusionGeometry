@@ -23,13 +23,26 @@ def edge_columns(edges, n, i, j):
 
 
 def triangles(edges, n):
-    """Enumerate increasing paths i < j < k and test the closing edge."""
-    i, j = edges.T.contiguous()
+    """Follow paths in increasing (degree, vertex) order, then test closure."""
+    # Direct every edge towards the higher degree. A star then has no
+    # two-step paths to enumerate, whatever the index of its central vertex.
+    degree = torch.bincount(edges.flatten(), minlength=n)
+    a, b = edges.T
+    flip = degree[a] > degree[b]
+    i, j = torch.where(flip, b, a), torch.where(flip, a, b)
+    order = i.argsort()
+    i, j = i[order], j[order]
     offsets = torch.searchsorted(i, torch.arange(n + 1, device=i.device))
     first, second = row_entries(offsets, j)
-    k = j[second]
-    closed = torch.isin(i[first] * n + k, i * n + j)
-    return torch.stack((i[first], j[first], k), 1)[closed]
+    start, end = i[first], j[second]
+    keys = a * n + b
+    closing = torch.minimum(start, end) * n + torch.maximum(start, end)
+    closed = torch.isin(closing, keys)
+
+    # Restore the lexicographic order used by the pullback lookup.
+    faces = torch.stack((start[closed], j[first[closed]], end[closed]), 1).sort(1).values
+    rank = torch.searchsorted(keys, faces[:, 0] * n + faces[:, 1])
+    return faces[(rank * n + faces[:, 2]).argsort()]
 
 
 def complex_data(rates, measure):

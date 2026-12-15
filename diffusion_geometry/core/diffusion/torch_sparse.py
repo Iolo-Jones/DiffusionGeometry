@@ -76,17 +76,23 @@ class Transition:
 
     def gamma(self, f, h, rows, mean, block_bytes):
         rows, i, j, p = self.select(rows)
-        return edge_pairing(f, h, p, i, j, rows, self.rho[rows], mean, block_bytes)
+        return edge_pairing(
+            f, h, p, i, j, rows, self.rho[rows], mean, block_bytes, sorted_rows=True
+        )
 
     def generator(self, f, rows):
         rows, i, j, p = self.select(rows)
         return p.new_zeros(len(rows)).index_add(0, i, p * (f[j] - f[rows[i]])) / self.rho[rows]
 
     def gamma2(self, f, h, rows):
+        all_rows = rows is None
         rows, i, j, p = self.select(rows)
-        # Reindex just the vertices needed for the second step.
-        vertices, inverse = torch.unique(torch.cat((rows, j)), return_inverse=True)
-        a, b = inverse[: len(rows)][i], inverse[len(rows) :]
+        if all_rows:
+            vertices, a, b = None, i, j
+        else:
+            # Reindex just the vertices needed for the second step.
+            vertices, inverse = torch.unique(torch.cat((rows, j)), return_inverse=True)
+            a, b = inverse[: len(rows)][i], inverse[len(rows) :]
         lf = self.generator(f, vertices)
         lh = lf if h is f else self.generator(h, vertices)
         gamma = self.gamma(f, h, vertices, False, None)

@@ -3,6 +3,22 @@
 import torch
 
 
+def tune_bandwidth(entries, grid):
+    """Find the steepest log-log slope, differentiating only its endpoints."""
+    # Reduce contiguous rows of edges. Limit temporary storage to a block
+    # of grid points, instead of saving all 80 exponentials per edge.
+    edges = -entries.flatten()
+    with torch.no_grad():
+        block = max(1, (16 * 1024**2) // (edges.numel() * edges.element_size()))
+        averages = torch.cat([(edges / eps[:, None]).exp_().mean(1) for eps in grid.split(block)])
+        slopes = averages.log().diff() / grid.log().diff()
+        start = slopes.argmax()
+    pair = grid[start + torch.arange(2, device=grid.device)]
+    means = (edges / pair[:, None]).exp().mean(1)
+    slope = (means[1].log() - means[0].log()) / (pair[1].log() - pair[0].log())
+    return pair[0], 2 * slope
+
+
 def neighbours(x, k, block_size=None):
     """Search in row blocks, then differentiate only the selected distances."""
     n = len(x)
@@ -14,15 +30,20 @@ def neighbours(x, k, block_size=None):
     if block_size <= 0:
         raise ValueError("knn_block_size must be positive")
     with torch.no_grad():
-        # Centre before the squared-distance expansion. Otherwise a large
-        # common translation can swamp small distances in float32.
-        centred = x - x.mean(0)
+        # Direct differences keep close neighbours distinguishable even
+        # when one far-away point dominates the diameter of the cloud.
         rows = []
-        for queries in centred.split(block_size):
-            distances = torch.cdist(queries, centred)
-            rows.append(distances.topk(k, largest=False).indices)
+        values = []
+        for queries in x.split(block_size):
+            distances = torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
+            nearest = distances.topk(k, largest=False)
+            rows.append(nearest.indices)
+            if not x.requires_grad:
+                values.append(nearest.values)
             del distances
         j = torch.cat(rows)
+        if values:
+            return torch.cat(values), j
     return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
 
 
@@ -47,7 +68,8 @@ def eigenfunctions(kernel, degrees, count):
     scale = degrees.rsqrt()
     # LOBPCG requires at least three rows per requested mode. Its sparse
     # backward is unavailable. Use a supplied trial basis for large training runs.
-    if n >= 3 * count and not kernel.requires_grad:
+    if n >= 3 * count and kernel.is_sparse and not kernel.requires_grad:
+        kernel = kernel.coalesce()
         i, j = kernel.indices()
         values = kernel.values() * scale[i] * scale[j]
         symmetric = torch.sparse_coo_tensor(
@@ -62,30 +84,62 @@ def eigenfunctions(kernel, degrees, count):
     return basis * torch.where(basis[0] < 0, -1, 1)
 
 
-def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None):
+def _grouped_products(rows, left, right, n, sorted_rows):
+    """Sum outer products by row without an edge × F × H temporary.
+
+    Pack consecutive edges of a row into groups of the average degree.
+    Each row wastes less than one group, even next to a high-degree hub.
+    Multiply each group as one F × k by k × H matrix product.
+    """
+    width = max(1, len(rows) // n)
+    order = None if sorted_rows else rows.argsort()
+    ordered = rows if sorted_rows else rows[order]
+    counts = torch.zeros(n, device=rows.device, dtype=torch.long)
+    counts.scatter_add_(0, rows, torch.ones_like(rows))
+    groups = (counts + width - 1) // width
+    owners = torch.arange(n, device=rows.device).repeat_interleave(groups)
+
+    # Position within the packed arrays equals the original sorted position
+    # plus the total padding of earlier rows.
+    padding = groups * width - counts
+    offsets = padding.cumsum(0) - padding
+    positions = torch.arange(len(rows), device=rows.device) + offsets[ordered]
+    if order is not None:
+        positions = torch.empty_like(positions).scatter_(0, order, positions)
+
+    def pack(values):
+        packed = values.new_zeros(len(owners) * width, values.shape[1])
+        packed.index_copy_(0, positions, values)
+        return packed.view(len(owners), width, values.shape[1])
+
+    products = pack(left).transpose(1, 2) @ pack(right)
+    return products.new_zeros(n, *products.shape[1:]).index_add_(0, owners, products)
+
+
+def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_rows=False):
     """Pair increments along j ← centres[i], accumulating into output row i."""
+    if block_bytes is not None and block_bytes <= 0:
+        raise ValueError("block_bytes must be positive")
     n = len(centres)
-    x, y = f.reshape(len(f), -1), h.reshape(len(h), -1)
 
-    def centre(values):
+    def increments(values):
+        x = values.reshape(len(values), -1)
+        destinations = x[j]
         if not mean:
-            return values[centres]
-        return values.new_zeros(n, values.shape[1]).index_add(0, i, p[:, None] * values[j])
+            return destinations - x[centres[i]]
+        centre = x.new_zeros(n, x.shape[1]).index_add_(0, i, p[:, None] * destinations)
+        return destinations - centre[i]
 
-    a = centre(x)
-    b = a if f is h else centre(y)
-    result = x.new_zeros(n, x.shape[1], y.shape[1])
-    size = max(1, len(p))
-    if block_bytes is not None:
-        if block_bytes <= 0:
-            raise ValueError("block_bytes must be positive")
-        size = max(1, block_bytes // (x.element_size() * x.shape[1] * y.shape[1]))
-    for start in range(0, len(p), size):
-        block = slice(start, start + size)
-        r, s = i[block], j[block]
-        dx = x[s] - a[r]
-        dy = dx if f is h else y[s] - b[r]
-        result.index_add_(0, r, (p[block, None] * dx)[:, :, None] * dy[:, None, :])
+    dx = increments(f)
+    dy = dx if f is h else increments(h)
+    weighted = p[:, None] * dx
+    product_bytes = len(p) * dx.element_size() * dx.shape[1] * dy.shape[1]
+    if block_bytes is None or product_bytes <= block_bytes or min(dx.shape[1], dy.shape[1]) == 1:
+        # Scalar multiplication never expands the larger input.
+        products = weighted[:, :, None] * dy[:, None, :]
+        result = products.new_zeros(n, *products.shape[1:]).index_add_(0, i, products)
+    else:
+        result = _grouped_products(i, weighted, dy, n, sorted_rows)
     result = result / (2 if rho is None else 2 * rho[:, None, None])
     return result.reshape((n,) + f.shape[1:] + h.shape[1:])
 

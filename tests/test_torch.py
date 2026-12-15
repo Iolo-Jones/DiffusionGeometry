@@ -230,3 +230,57 @@ def test_graph_energy_with_multiple_edge_blocks(device):
     torch.testing.assert_close(
         torch.autograd.grad(local.sum(), (x, p)), torch.autograd.grad(direct.sum(), (x, p))
     )
+
+
+def test_nearest_neighbours_with_one_distant_outlier(device):
+    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+
+    x = torch.arange(101, device=device, dtype=torch.float32)[:, None] / 1000
+    x[-1] = 1000
+    distances, ids = knn_graph(x, 5, block_size=31)
+    torch.testing.assert_close(ids[:, 0], torch.arange(len(x), device=device))
+    assert (distances.diff(dim=1) >= 0).all()
+
+
+@pytest.mark.parametrize("mean", [False, True])
+def test_grouped_edge_pairing_matches_outer_products(device, mean):
+    from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_graph
+
+    # Unsorted edges, unequal degrees, one empty row and one high-degree row.
+    edges = torch.tensor(
+        [[0, 2, 1, 3, 0, 1, 2, 0, 1, 2], [1, 0, 1, 1, 3, 1, 0, 1, 1, 1]], device=device
+    )
+    p = torch.bincount(edges[1])[edges[1]].double().reciprocal().requires_grad_()
+    x = torch.randn(4, 2, 3, dtype=p.dtype, device=device, requires_grad=True)
+    y = torch.randn(4, 4, dtype=p.dtype, device=device, requires_grad=True)
+
+    def pair(limit):
+        z = carre_du_champ_graph(x, y, p, edges, use_mean_centres=mean, block_bytes=limit)
+        return z, torch.autograd.grad(z.square().sum(), (x, y, p))
+
+    torch.testing.assert_close(pair(1), pair(None))
+
+
+def test_triangle_order_on_a_hub_graph(device):
+    from diffusion_geometry._torch_graph import triangles
+
+    n = 10001
+    hub = n // 2
+    vertices = torch.arange(n, device=device)
+    spokes = torch.stack((vertices[vertices != hub], torch.full((n - 1,), hub, device=device)), 1)
+    edges = spokes.sort(1).values
+    assert triangles(edges, n).shape == (0, 3)
+    edges = torch.cat((edges, edges.new_tensor([[1, 3], [2, 4], [6, n - 1]])))
+    edges = edges[(edges[:, 0] * n + edges[:, 1]).argsort()]
+    expected = edges.new_tensor([[1, 3, hub], [2, 4, hub], [6, hub, n - 1]])
+    torch.testing.assert_close(triangles(edges, n), expected)
+
+
+def test_constant_trial_needs_no_eigensolve(device, monkeypatch):
+    def fail(*args, **kwargs):
+        pytest.fail("A constant trial should bypass the dense solve")
+
+    monkeypatch.setattr(torch.linalg, "eigh", fail)
+    x = torch.randn(24, 3, requires_grad=True, device=device)
+    dg = DG.from_point_cloud(x, fixed_bandwidth=1.0, n_function_basis=1)
+    torch.testing.assert_close(dg.function_basis, torch.ones_like(x[:, :1]))

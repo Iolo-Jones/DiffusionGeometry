@@ -413,7 +413,7 @@ class DiffusionGeometry:
             Additional configuration parameters:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - block_bytes (int or None): Temporary outer product budget (default 1 MiB).
+            - block_bytes (int or None): Outer product threshold (default 1 MiB).
             - measure: "uniform" (default), "kernel" for normalised column
               sums of P, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.

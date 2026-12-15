@@ -120,6 +120,10 @@ class SymmetricKernelConstructor:
         coefficient functions of the Markov chain.
         """
         if function_basis is None:
+            # The constant has zero diffusion energy and unit degree norm.
+            # A one-column fit needs neither a sparse matrix nor an eigensolve.
+            if is_torch(self.kernel) and n_function_basis == 1:
+                return self.kernel.new_ones(len(self.kernel), 1)
             K_sym, row_sums = self.symmetric_kernel_data
             function_basis = compute_eigenfunction_basis(
                 K_sym, row_sums, n0=int(n_function_basis)
