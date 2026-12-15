@@ -30,98 +30,42 @@ pip install -e .
 
 ## Quick Start
 
-Estimate the gradient of height on a sampled circle. A point has weight
-1/n in integrals by default. See [the migration notes](CHANGELOG.md)
-for the previous convention and an example where the spectrum changes.
+Compute the gradient of a function on a noisy point cloud:
 
 ```python
 import numpy as np
-from diffusion_geometry import DiffusionGeometry
+import diffusion_geometry as dg
 
-t = np.arange(64) * (2 * np.pi / 64)
-points = np.column_stack((np.cos(t), np.sin(t)))
-model = DiffusionGeometry.from_point_cloud(
-    points, knn_kernel=11, n_function_basis=21, fixed_bandwidth=0.25
-)
-height = model.function(points[:, 1])
-gradient = height.grad()
-laplacian = model.laplacian(0)
-values, modes, info = laplacian.spectrum(
-    method="shift_invert", shift=0.1, k=3, return_info=True
-)
-print(values, info["projected_residual"])
-smoothed = laplacian.heat_flow(time=0.5)(height)
-constant_part = laplacian.harmonic_projection(tol=1e-8)(height)
+# 1. Load Data (e.g., a noisy torus)
+# shape: (n_points, 3)
+points = np.load("torus_points.npy")
+values = points[:, 2]  # Scalar signal (e.g., height)
+
+# 2. Initialize Geometry
+model = dg.DiffusionGeometry.from_point_cloud(points)
+
+# 3. Create a Function
+f = model.function(values)
+
+# 4. Compute Calculus Operations
+grad_f = f.grad()            # Returns a VectorField
+laplacian_f = f.laplacian()  # Returns a Function
+
+# 5. Spectra of geometric Laplacians (on 1-forms / vector fields)
+hodge_eigenvalues, hodge_eigenvectors = model.laplacian(1).spectrum()
+
+connection_laplacian = model.levi_civita.adjoint @ model.levi_civita
+connection_eigenvalues, connection_eigenvectors = connection_laplacian.spectrum()
 ```
 
-The positive shift makes a solve possible even when constants have zero
-energy. It is removed from the reported eigenvalues. Reuse
-`laplacian.shifted_resolvent(shift=0.1)` to solve several right sides.
-The default `spectrum()` still returns the full direct spectrum on the
-retained trials. The shifted method checks that energy vanishes on null
-trials. If this fails, a direct calculation depends on which representatives
-you keep. Tiny or nearly complete shifted spectra use dense diagonalisation.
+<!-- ## Core Concepts
 
-Heat flow and harmonic projection share a full dense eigendecomposition.
-Use them on manageable trial spaces. Choose the absolute harmonic tolerance
-in a gap above the near-zero cluster. Without such a gap the inferred
-dimension can be unstable.
+The core idea is to avoid the "Manifold Hypothesis" and instead use the **Carré du Champ** operator ($\Gamma$) derived from a diffusion process.
 
-## When a graph is the geometry
-
-For a reversible walk, `GraphComplex` keeps a separate value for each
-direction of an edge. Its differential uses only triangles. A trip around
-a triangle measures circulation, while a gradient always has zero
-circulation.
-
-```python
-import numpy as np
-from scipy.sparse import csr_matrix
-from diffusion_geometry import GraphComplex
-
-triangle = GraphComplex.from_adjacency(csr_matrix([
-    [0, 1, 1],
-    [1, 0, 1],
-    [1, 1, 0],
-]))
-gradient = triangle.d(0) @ np.array([0., 1., 4.])
-np.testing.assert_allclose(triangle.d(1) @ gradient, 0)
-circulation = np.array([1., -1., -1., 1., 1., -1.])
-np.testing.assert_allclose(triangle.d(1) @ circulation, [6., 6., 6.])
-```
-
-The two directions occur consecutively in `triangle.directed_edges`.
-Each of the three base vertices records twice the oriented circulation.
-Symmetric edge fields are harmonic. Use `triangle.split_edges(field)`
-to separate them before interpreting harmonic dimension topologically.
-The complex ends in degree two. Its degree weights come from the reversible
-walk. For symmetric adjacency the vertex weights are normalised degrees,
-with a unit holding step for each isolate.
-
-Why distinguish this from a weak fit? On a path 0–1–2, the expression
-`e₀ de₂` vanishes on all edges because vertices 0 and 2 are never
-neighbours. Its formal derivative can still detect both neighbours
-of vertex 1. With degree probabilities, the resulting formal energy
-is 1/32. The triangle differential instead assigns the zero field
-zero energy. Use the weak formulation when modelling given trial
-expressions and the graph complex when only the edge values are given.
-
-A map on vertices pulls back all three degrees when it sends each edge
-to an edge or a point. For example, swapping the first two vertices of
-the triangle reverses orientation. The signed pullback exchanges the two
-base vertices and changes the sign of all three components.
-
-```python
-import numpy as np
-from scipy.sparse import csr_matrix
-from diffusion_geometry import GraphComplex
-
-triangle = GraphComplex.from_adjacency(csr_matrix(np.ones((3, 3)) - np.eye(3)))
-functions, edges, faces = triangle.pullback_matrices(triangle, [1, 0, 2])
-np.testing.assert_array_equal(faces @ [2, 3, 4], [-3, -2, -4])
-assert (triangle.d(0) @ functions - edges @ triangle.d(0)).nnz == 0
-assert (triangle.d(1) @ edges - faces @ triangle.d(1)).nnz == 0
-```
+1. **Heat Kernel**: We construct a graph where edges represent the probability of heat diffusion between points.
+2. **Markov Chain**: This graph defines a random walk (Markov chain) on the data.
+3. **Carré du Champ**: We use the covariance of the random walk to estimate the local geometry (metric).
+4. **Calculus**: All geometric objects (gradients, curvature, topology) are computed statistically from this operator. -->
 
 ## Reference
 
