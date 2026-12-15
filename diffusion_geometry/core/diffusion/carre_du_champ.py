@@ -167,6 +167,22 @@ def carre_du_champ_graph(
     return _graph_pairing(f, h, P, np.arange(n), bandwidths, use_mean_centres, block_bytes)
 
 
+def step_pairing(f, h, rows, out, j, p, bandwidths, use_mean_centres, block_bytes):
+    """
+    Carré du champ at the points `rows`, from a list of steps sorted by out:
+    step e goes from rows[out[e]] to j[e] with probability p[e].
+    """
+    if is_torch(p):
+        from .torch_ops import edge_pairing
+
+        return edge_pairing(f, h, p, out, j, rows, bandwidths, use_mean_centres,
+                            block_bytes, sorted_rows=True)
+    # The steps are already sorted by out, so they form a CSR matrix directly.
+    row_starts = np.searchsorted(out, np.arange(len(rows) + 1))
+    P = sparse.csr_matrix((p, j, row_starts), shape=(len(rows), len(f)))
+    return _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes)
+
+
 def _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes):
     """
     Carré du champ at the points `rows`, where row r of the sparse matrix P
