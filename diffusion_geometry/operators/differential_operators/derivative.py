@@ -1,6 +1,6 @@
 from opt_einsum import contract
-import numpy as np
 
+from diffusion_geometry._array import asarray, indices
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
@@ -62,11 +62,11 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
         # Gather tensors needed for the expansion
         # Γ_mix rows for each (k+1)-form basis element J'
         # Shape: (n, Ckp1, k+1, n1) -> [p, J', r, i]
-        gamma_rows = np.take(gamma_mixed[:, :, :n1], idx_kp1, axis=1)
+        gamma_rows = gamma_mixed[:, indices(idx_kp1, u), :n1]
 
         # Minor determinants det(Γ_coords[rows=J'\{j_r}, cols=J]) gathered via children indices
         # Shape: (n, Ckp1, k+1, Ck) -> [p, J', r, j]
-        det_minors = np.take(compound_matrices_k, children, axis=1)
+        det_minors = compound_matrices_k[:, indices(children, u)]
 
         # Combined integration and Laplace expansion.
         # This single contraction sums over p and r to compute the weak matrix:
@@ -81,7 +81,7 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
             gamma_rows,
             det_minors,
             measure,
-            signs,
+            asarray(signs.copy(), u),
         )
 
         return d_w.reshape(n1 * Ckp1, n1 * Ck)

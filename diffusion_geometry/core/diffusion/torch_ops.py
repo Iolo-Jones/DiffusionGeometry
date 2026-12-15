@@ -1,0 +1,200 @@
+"""Device-native neighbour search, spectral trials and reductions on edges."""
+
+import torch
+
+
+def tune_bandwidth(entries, grid):
+    """Find the steepest log-log slope, differentiating only its endpoints."""
+    # Reduce contiguous rows of edges. Limit temporary storage to a block
+    # of grid points, instead of saving all 80 exponentials per edge.
+    edges = -entries.flatten()
+    with torch.no_grad():
+        block = max(1, (16 * 1024**2) // (edges.numel() * edges.element_size()))
+        averages = torch.cat([(edges / eps[:, None]).exp_().mean(1) for eps in grid.split(block)])
+        slopes = averages.log().diff() / grid.log().diff()
+        start = slopes.argmax()
+    pair = grid[start + torch.arange(2, device=grid.device)]
+    means = (edges / pair[:, None]).exp().mean(1)
+    slope = (means[1].log() - means[0].log()) / (pair[1].log() - pair[0].log())
+    return pair[0], 2 * slope
+
+
+def neighbours(x, k, block_size=None):
+    """Search in row blocks, then differentiate only the selected distances."""
+    n = len(x)
+    if x.ndim != 2 or not n or not 1 <= k <= n:
+        raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
+    if block_size is None:
+        # Keep the distance table within 64 MiB, down to a single query.
+        block_size = max(1, (64 * 1024**2) // (n * x.element_size()))
+    if block_size <= 0:
+        raise ValueError("knn_block_size must be positive")
+    with torch.no_grad():
+        # Direct differences keep close neighbours distinguishable even
+        # when one far-away point dominates the diameter of the cloud.
+        rows = []
+        values = []
+        for queries in x.split(block_size):
+            distances = torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
+            nearest = distances.topk(k, largest=False)
+            rows.append(nearest.indices)
+            if not x.requires_grad:
+                values.append(nearest.values)
+            del distances
+        j = torch.cat(rows)
+        if values:
+            return torch.cat(values), j
+    return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
+
+
+def symmetric_degrees(j, p):
+    """Row sums of K = (P + Pᵀ)/2, including repeated neighbours."""
+    incoming = p.new_zeros(len(p)).index_add(0, j.flatten(), p.flatten())
+    return (p.sum(1) + incoming) / 2
+
+
+def symmetric_kernel(j, p):
+    n = len(p)
+    i = torch.arange(n, device=p.device)[:, None].expand_as(j)
+    edges = torch.stack((i.flatten(), j.flatten()))
+    matrix = torch.sparse_coo_tensor(edges, p.flatten(), (n, n), check_invariants=True)
+    return ((matrix + matrix.t()) * 0.5).coalesce(), symmetric_degrees(j, p)
+
+
+def eigenfunctions(kernel, degrees, count):
+    """Leading modes of D⁻¹ᐟ² K D⁻¹ᐟ² in the degree probability measure."""
+    n = len(degrees)
+    count = min(n, max(1, int(count)))
+    scale = degrees.rsqrt()
+    # LOBPCG requires at least three rows per requested mode. Its sparse
+    # backward is unavailable. Use a supplied trial basis for large training runs.
+    if n >= 3 * count and kernel.is_sparse and not kernel.requires_grad:
+        kernel = kernel.coalesce()
+        i, j = kernel.indices()
+        values = kernel.values() * scale[i] * scale[j]
+        symmetric = torch.sparse_coo_tensor(
+            kernel.indices(), values, kernel.shape, is_coalesced=True, check_invariants=False
+        )
+        _, vectors = torch.lobpcg(symmetric, k=count, largest=True)
+    else:
+        matrix = scale[:, None] * kernel.to_dense() * scale[None, :]
+        _, vectors = torch.linalg.eigh(matrix)
+        vectors = vectors[:, -count:].flip(1)
+    basis = (degrees.sum() / degrees).sqrt()[:, None] * vectors
+    return basis * torch.where(basis[0] < 0, -1, 1)
+
+
+def _grouped_products(rows, left, right, n, sorted_rows):
+    """Sum outer products by row without an edge × F × H temporary.
+
+    Pack consecutive edges of a row into groups of the average degree.
+    Each row wastes less than one group, even next to a high-degree hub.
+    Multiply each group as one F × k by k × H matrix product.
+    """
+    width = max(1, len(rows) // n)
+    order = None if sorted_rows else rows.argsort()
+    ordered = rows if sorted_rows else rows[order]
+    counts = torch.zeros(n, device=rows.device, dtype=torch.long)
+    counts.scatter_add_(0, rows, torch.ones_like(rows))
+    groups = (counts + width - 1) // width
+    owners = torch.arange(n, device=rows.device).repeat_interleave(groups)
+
+    # Position within the packed arrays equals the original sorted position
+    # plus the total padding of earlier rows.
+    padding = groups * width - counts
+    offsets = padding.cumsum(0) - padding
+    positions = torch.arange(len(rows), device=rows.device) + offsets[ordered]
+    if order is not None:
+        positions = torch.empty_like(positions).scatter_(0, order, positions)
+
+    def pack(values):
+        packed = values.new_zeros(len(owners) * width, values.shape[1])
+        packed.index_copy_(0, positions, values)
+        return packed.view(len(owners), width, values.shape[1])
+
+    products = pack(left).transpose(1, 2) @ pack(right)
+    return products.new_zeros(n, *products.shape[1:]).index_add_(0, owners, products)
+
+
+def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_rows=False):
+    """
+    Carré du champ on a list of edges, as in carre_du_champ_graph.
+
+    Edge e is a step from point centres[i[e]] to point j[e] with probability
+    p[e], and contributes to output row i[e].
+
+    Parameters
+    ----------
+    f, h : tensor
+        Functions with arbitrary trailing dimensions.
+        Shape: [n, ...]
+    p, i, j : tensor
+        Transition probabilities, output rows and destinations.
+        Shape: [num_edges]
+    centres : tensor
+        Starting point of each output row.
+        Shape: [rows]
+    rho : tensor, optional
+        Local bandwidths ρ of the output rows.
+        Shape: [rows]
+    mean : bool
+        Whether to use local means as centres for covariance.
+    block_bytes : int, optional
+        If the per-edge outer products would exceed this many bytes,
+        sum them with batched matrix products instead.
+
+    Returns
+    -------
+    cdc : tensor
+        Shape: [rows, f_shape, h_shape]
+    """
+    if block_bytes is not None and block_bytes <= 0:
+        raise ValueError("block_bytes must be positive")
+    n = len(centres)
+
+    def increments(values):
+        x = values.reshape(len(values), -1)
+        destinations = x[j]
+        if not mean:
+            return destinations - x[centres[i]]
+        centre = x.new_zeros(n, x.shape[1]).index_add_(0, i, p[:, None] * destinations)
+        return destinations - centre[i]
+
+    dx = increments(f)
+    dy = dx if f is h else increments(h)
+    weighted = p[:, None] * dx
+    product_bytes = len(p) * dx.element_size() * dx.shape[1] * dy.shape[1]
+    if block_bytes is None or product_bytes <= block_bytes or min(dx.shape[1], dy.shape[1]) == 1:
+        # Scalar multiplication never expands the larger input.
+        products = weighted[:, :, None] * dy[:, None, :]
+        result = products.new_zeros(n, *products.shape[1:]).index_add_(0, i, products)
+    else:
+        result = _grouped_products(i, weighted, dy, n, sorted_rows)
+    result = result / (2 if rho is None else 2 * rho[:, None, None])
+    return result.reshape((n,) + f.shape[1:] + h.shape[1:])
+
+
+def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
+    """
+    Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
+
+    Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
+    matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
+    The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
+    an edge_index [2, num_edges].
+    """
+    mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
+    if kernel.ndim == 2:
+        destinations = basis[neighbours]
+        centre = kernel[:, None] @ destinations if use_mean_centres else basis[:, None]
+        differences = (destinations - centre).flatten(0, 1)
+        weights = (mass[:, None] * kernel).flatten()
+    else:
+        j, i = neighbours
+        centre = basis
+        if use_mean_centres:
+            centre = torch.zeros_like(basis).index_add(0, i, kernel[:, None] * basis[j])
+        differences = basis[j] - centre[i]
+        weights = mass[i] * kernel
+    energy = differences.T @ (weights[:, None] * differences)
+    return (energy + energy.T) / 2

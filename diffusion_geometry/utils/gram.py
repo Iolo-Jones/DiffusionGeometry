@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from diffusion_geometry._array import asarray, eye, is_torch, namespace
+
 
 def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_info=False):
     """
@@ -37,12 +39,13 @@ def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_in
         Numerical rank, largest eigenvalue, parameters, residual ‖Gc − b‖
         and effective dimension (sum of the fitted fractions per mode).
     """
-    gram, rhs = np.asarray(gram), np.asarray(rhs)
+    gram, rhs = asarray(gram), asarray(rhs, gram)
+    xp = namespace(gram)
     if gram.ndim != 2 or gram.shape[0] != gram.shape[1]:
         raise ValueError("Expected a square Gram matrix.")
     if rhs.shape[-1:] != gram.shape[:1]:
         raise ValueError("The last axis of rhs must match the Gram dimension.")
-    if not np.isfinite(gram).all() or not np.allclose(gram, gram.conj().T):
+    if not xp.isfinite(gram).all() or not xp.allclose(gram, gram.conj().T):
         raise ValueError("Expected a finite Hermitian Gram matrix.")
     if cutoff is not None and method != "cutoff":
         raise ValueError("cutoff applies only to the cutoff method.")
@@ -51,13 +54,16 @@ def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_in
 
     # Roundoff can turn an exact zero into a small negative eigenvalue.
     # This numerical tolerance is independent of the user's cutoff.
-    eigenvalues, eigenvectors = np.linalg.eigh(gram)
-    scale = float(eigenvalues.max(initial=0))
-    roundoff = np.finfo(eigenvalues.dtype).eps * len(eigenvalues) * scale
-    if np.any(eigenvalues < -roundoff):
+    if is_torch(gram):
+        eigenvalues = xp.linalg.eigvalsh(gram)
+    else:
+        eigenvalues, eigenvectors = xp.linalg.eigh(gram)
+    scale = eigenvalues.max() if len(eigenvalues) else 0.
+    roundoff = xp.finfo(eigenvalues.dtype).eps * len(eigenvalues) * scale
+    if (eigenvalues < -roundoff).any():
         raise ValueError("Gram matrix must be positive semidefinite.")
-    eigenvalues = np.maximum(eigenvalues, 0)
-    rank = np.count_nonzero(eigenvalues > roundoff)
+    eigenvalues = eigenvalues.clamp_min(0) if is_torch(gram) else np.maximum(eigenvalues, 0)
+    rank = xp.count_nonzero(eigenvalues > roundoff)
 
     # In the eigenbasis each equation is just λ c = b.
     if method == "cutoff":
@@ -65,7 +71,7 @@ def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_in
         if not np.isfinite(cutoff) or cutoff < 0:
             raise ValueError("cutoff must be finite and nonnegative.")
         keep = eigenvalues > cutoff
-        inverse = np.zeros_like(eigenvalues)
+        inverse = xp.zeros_like(eigenvalues)
         inverse[keep] = 1 / eigenvalues[keep]
     elif method == "tikhonov":
         if alpha is None or not np.isfinite(alpha) or alpha <= 0:
@@ -80,8 +86,16 @@ def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_in
 
     # Each right-hand side is stored as a row. Rotate into the eigenbasis,
     # scale each component, then rotate back.
-    coordinates = rhs @ eigenvectors.conj()
-    coeffs = (coordinates * inverse) @ eigenvectors.T
+    if not is_torch(gram):
+        coordinates = rhs @ eigenvectors.conj()
+        coeffs = (coordinates * inverse) @ eigenvectors.T
+    elif method == "cutoff":
+        coeffs = rhs @ xp.linalg.pinv(gram, hermitian=True, atol=cutoff, rtol=0.).T
+    else:
+        # Solve directly to avoid differentiating eigenvectors inside a
+        # repeated eigenspace. Flatten batches into columns of right sides.
+        matrix = gram if alpha is None else gram + alpha * eye(len(gram), gram)
+        coeffs = xp.linalg.solve(matrix, rhs.reshape(-1, len(gram)).T).T.reshape(rhs.shape)
     if not return_info:
         return coeffs
     return coeffs, {
@@ -89,6 +103,6 @@ def solve_gram(gram, rhs, *, method="cutoff", cutoff=None, alpha=None, return_in
         "scale": scale,
         "cutoff": cutoff,
         "alpha": alpha,
-        "effective_dimension": float(eigenvalues @ inverse),
-        "residual": np.linalg.norm(coeffs @ gram.T - rhs, axis=-1),
+        "effective_dimension": eigenvalues @ inverse,
+        "residual": xp.linalg.norm(coeffs @ gram.T - rhs, 2, -1),
     }

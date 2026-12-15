@@ -1,6 +1,6 @@
 from opt_einsum import contract
-import numpy as np
 
+from diffusion_geometry._array import indices, namespace
 from diffusion_geometry.utils.basis_utils import get_wedge_basis_indices
 
 
@@ -100,17 +100,16 @@ def up_delta_weak(
     detD = compound_matrices  # (n, Ck, Ck)
 
     # Build b[p, i, J, r] and c[p, j, s, I] from Γ_mix
-    mixed_lookup = np.take(
-        gamma_mixed[:, :, :n1], idx_k, axis=1)  # (n, Ck, k, n1)
+    mixed_lookup = gamma_mixed[:, indices(idx_k, gamma_mixed), :n1]  # (n, Ck, k, n1)
     # (n, n1, Ck, k) -> [p, i, J, r]
-    b = np.transpose(mixed_lookup, (0, 3, 1, 2))
+    b = mixed_lookup.swapaxes(1, 2).swapaxes(1, 3)
     c = mixed_lookup  # (n, Ck, k, n1) -> [p, j, s, I]
 
     # Solve D_{j,J} * v = c_j for v.
     # Add J axis and broadcast -> [p, j, J, s, I]
-    c_broadcast = np.broadcast_to(c[:, :, None, :, :], (n, Ck, Ck, k, n1))
+    c_broadcast = namespace(c).broadcast_to(c[:, :, None, :, :], (n, Ck, Ck, k, n1))
     # (n, Ck, Ck, k, n1) -> [p, j, J, s, I]
-    V = np.linalg.solve(D, c_broadcast)
+    V = namespace(D).linalg.solve(D, c_broadcast)
 
     # Compute the two terms in the Schur determinant formula (n1, Ck, n1, Ck).
     detD_measure = detD * measure[:, None, None]  # (n, Ck, Ck)

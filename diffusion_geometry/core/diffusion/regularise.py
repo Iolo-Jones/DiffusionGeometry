@@ -1,5 +1,7 @@
 import numpy as np
 
+from diffusion_geometry._array import namespace
+
 
 def regularise_diffusion(
     x: np.ndarray, kernel: np.ndarray, nbr_indices: np.ndarray
@@ -41,8 +43,9 @@ def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
     The pseudo-inverse handles bases that are not orthonormal for μ, or are
     linearly dependent.
     """
-    root = np.sqrt(measure)[:, None]
-    dual = np.linalg.pinv(root * u) * root.T  # [n0, n]
+    xp = namespace(u)
+    root = xp.sqrt(measure)[:, None]
+    dual = xp.linalg.pinv(root * u) * root.T  # [n0, n]
 
     def project(x):
         x_flat = x.reshape(u.shape[0], -1)

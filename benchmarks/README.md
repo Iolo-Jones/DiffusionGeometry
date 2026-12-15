@@ -77,3 +77,26 @@ On the existing walk, replacing the per-row loop with grouped sums took
 all rows from 42 to 30 ms for 16 features and 34 to 0.45 ms for scalars.
 For ten rows with 16 features, setup cost increased time from 0.11 to
 0.18 ms. These timings describe one machine.
+
+## Computing a training loss on torch
+
+Run `python -m benchmarks.torch_geometry`. These medians of seven calls
+after warmup used 4,096 points in three dimensions, 16 neighbours, 32
+float32 trials and one AMD EPYC 9V74 CPU thread with PyTorch 2.15.0.
+Each pair of training measurements includes backward and a check that
+the outputs and gradients agree.
+
+| Calculation | Time (ms) |
+|---|---:|
+| Pointwise kNN pairings followed by integration | 42.3 |
+| Integrate weighted increments directly | 20.9 |
+| Irregular edge list, all outer products | 398.9 |
+| Irregular edge list, grouped matrix products | 70.2 |
+
+Neighbour search took 102, 108 and 121 ms for blocks of 256, 1,024 and
+4,096 queries. The direct distance kernel preserves small distances in
+float32 when the cloud contains a distant outlier. The faster expansion
+using squared norms failed that check.
+
+CUDA runs synchronise before and after each measurement and report
+additional peak tensor allocation. See the [training example](../TORCH.md).

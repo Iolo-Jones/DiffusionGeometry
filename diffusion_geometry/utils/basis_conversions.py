@@ -8,12 +8,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
-from diffusion_geometry.utils.gram import solve_gram
+
+from diffusion_geometry._array import asarray, promote_for_signal
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
 )
-
+from diffusion_geometry.utils.gram import solve_gram
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -52,7 +53,7 @@ def _from_pointwise_basis(
     if basis_count is None:
         basis_count = space.dim // components
 
-    data = np.asarray(data)
+    data = asarray(data, space.dg.function_basis)
     if data.shape[-2:] != (space.dg.n, components):
         raise ValueError(
             f"Data must have trailing shape ({space.dg.n}, {components}), got {data.shape}"
@@ -61,6 +62,7 @@ def _from_pointwise_basis(
     # Each column of B = Φᵀ diag(μ) data contains the inner products
     # of one component with the m basis functions.
     basis = space.dg.function_basis[:, :basis_count]
+    basis = promote_for_signal(basis, data)
     inner_products = basis.T @ (space.dg.measure[:, None] * data)
 
     functions = space.dg.function_space
@@ -68,12 +70,12 @@ def _from_pointwise_basis(
     if default_fit and functions._is_orthonormal:
         coeffs = inner_products
     elif default_fit and basis_count == functions.dim:
-        coeffs = functions.gram_inv @ inner_products
+        coeffs = promote_for_signal(functions.gram_inv, data) @ inner_products
     else:
         # Restrict the Gram matrix before solving. Fitting just a constant
         # gives the weighted mean, whereas fitting a line and keeping its
         # intercept generally gives a different answer.
-        gram = functions.gram[:basis_count, :basis_count]
+        gram = promote_for_signal(functions.gram[:basis_count, :basis_count], data)
         if method == "cutoff" and cutoff is None:
             cutoff = space.dg.rcond
         # solve_gram expects the basis index last.
@@ -116,9 +118,8 @@ def _to_pointwise_basis(
     coeffs_flat_expanded = coeffs_flat.reshape(-1, basis_count, component_dim)
 
     # Contract: u is (n, basis_count), coeffs is (B, basis_count, c) -> (B, n, c)
-    data_flat_expanded = contract(
-        "ps,bsc->bpc", space.dg.function_basis[:, :basis_count], coeffs_flat_expanded
-    )
+    basis = promote_for_signal(space.dg.function_basis[:, :basis_count], coeffs)
+    data_flat_expanded = contract("ps,bsc->bpc", basis, coeffs_flat_expanded)
 
     data_flat = data_flat_expanded.reshape(-1, space.dg.n * component_dim)
     return _restore_batch_dims(data_flat, batch_shape)

@@ -12,6 +12,7 @@ requires-python = ">=3.8"
 dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn"]
 
 [project.optional-dependencies]
+torch = ["torch>=2.2"]
 test = ["pytest"]
 
 [tool.setuptools.packages.find]

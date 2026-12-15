@@ -1,12 +1,16 @@
 from __future__ import annotations
-from scipy.special import comb
-import numpy as np
-from itertools import combinations, combinations_with_replacement
-from functools import lru_cache
+
+import itertools
 import math
 import string
-import itertools
+from functools import lru_cache
+from itertools import combinations, combinations_with_replacement
+
+import numpy as np
 from opt_einsum import contract
+from scipy.special import comb
+
+from diffusion_geometry._array import asarray, indices, is_torch
 
 
 @lru_cache(maxsize=None)
@@ -231,7 +235,7 @@ def expand_symmetric_tensor_coeffs(
         Shape: [..., n1 * d * d]
     """
     n1 = n_coefficients
-    coeffs = np.asarray(coeffs)
+    coeffs = asarray(coeffs)
     d_sym = d * (d + 1) // 2
     expected = n1 * d_sym
     assert (
@@ -239,6 +243,12 @@ def expand_symmetric_tensor_coeffs(
     ), f"Symmetric tensor coefficients must have last dimension {expected}, got {coeffs.shape}"
 
     flat = coeffs.reshape((-1, n1, d_sym))
+    if is_torch(flat):
+        # Both orders of a pair read the same upper triangular coefficient.
+        i, j = np.triu_indices(d)
+        lookup = np.empty((d, d), dtype=int)
+        lookup[i, j] = lookup[j, i] = np.arange(len(i))
+        return flat[..., indices(lookup.ravel(), flat)].reshape(coeffs.shape[:-1] + (n1*d*d,))
     expanded = np.zeros((flat.shape[0], n1, d * d), dtype=flat.dtype)
 
     sym_idx = get_symmetric_basis_indices(d)
@@ -276,7 +286,7 @@ def symmetrise_tensor_coeffs(
     """
     n1 = n_coefficients
 
-    coeffs = np.asarray(coeffs)
+    coeffs = asarray(coeffs)
     expected = n1 * d * d
     assert (
         coeffs.shape[-1] == expected
@@ -285,6 +295,10 @@ def symmetrise_tensor_coeffs(
     flat = coeffs.reshape((-1, n1, d * d))
     sym_idx = get_symmetric_basis_indices(d)
     d_sym = sym_idx.shape[0]
+    if is_torch(flat):
+        i, j = indices(sym_idx, flat).T
+        values = (flat[..., i*d+j] + flat[..., j*d+i]) / 2
+        return values.reshape(coeffs.shape[:-1] + (n1*d_sym,))
     sym_coeffs = flat[..., sym_idx[:, 0] * d + sym_idx[:, 1]].copy()
 
     off_diag = sym_idx[:, 0] != sym_idx[:, 1]
@@ -386,7 +400,7 @@ def form_to_ambient_polyvector(form) -> np.ndarray:
     d = form.dg.dim
     n = form.dg.n
     data = form.to_pointwise_basis().reshape(form.dg.n, -1)  # (n, C)
-    gamma = np.asarray(form.dg.cache.gamma_ambient)  # (n, d_ambient, d)
+    gamma = form.dg.cache.gamma_ambient  # (n, d_ambient, d)
 
     # k = 0: scalar field, nothing to raise
     if k == 0:
@@ -419,19 +433,11 @@ def form_to_ambient_polyvector(form) -> np.ndarray:
 
         # Values for those targets: repeat coefficients per P permutations and multiply
         # by the sign of each permutation. data: (n, C) -> (n, C*P)
-        signs_row = np.broadcast_to(signs, (C, P)).reshape(C * P)  # (C*P,)
-        values = (data.repeat(P, axis=1) * signs_row[None, :]).astype(
-            data.dtype
-        )  # (n, C*P)
-
-        # Scatter into expanded tensor using flat advanced indexing
-        expanded = np.zeros((n,) + (d,) * k, dtype=data.dtype)
-        # Build flattened indices for assignment
-        batch_idx = np.repeat(np.arange(n, dtype=np.int64), C * P)  # (n*C*P,)
-        axis_idxs = [
-            np.tile(target_indices[:, t], n) for t in range(k)
-        ]  # each (n*C*P,)
-        expanded[(batch_idx, *axis_idxs)] = values.reshape(n * C * P)
+        values = data[:, :, None] * asarray(signs, data)
+        shape = (n,) + (d,) * k
+        expanded = data.new_zeros(shape) if is_torch(data) else np.zeros(shape, dtype=data.dtype)
+        axes = tuple(indices(target_indices.T, data))
+        expanded[(slice(None), *axes)] = values.reshape(n, C * P)
 
     # --- Raise all k indices with a single einsum ---
     # Build subscripts: for k=3 -> "...ia,...jb,...kc,...abc->...ijk"

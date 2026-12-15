@@ -1,6 +1,6 @@
 from opt_einsum import contract
-import numpy as np
 
+from diffusion_geometry._array import indices
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices
 
 
@@ -42,7 +42,7 @@ def hessian_functions(u, coords, gamma_coords, gamma_mixed, cdc):
     # Compute the Hessian as a 4-tensor of shape [n, d, d, n0].
     H = 0.5 * (
         gamma_composed_1  # Γ(x_i, Γ(x_j, φ_I))
-        + gamma_composed_1.transpose((0, 2, 1, 3))  # Γ(x_j, Γ(x_i, φ_I))
+        + gamma_composed_1.swapaxes(1, 2)  # Γ(x_j, Γ(x_i, φ_I))
         - gamma_composed_2  # Γ(Γ(x_i, x_j), φ_I)
     )
 
@@ -66,8 +66,8 @@ def hessian_coords(coords, gamma_coords, cdc):
     # Compute the Hessian as a 4-tensor of shape [n, d, d, d].
     H = 0.5 * (
         gamma_composed  # Γ(x_i, Γ(x_j, x_k))
-        + gamma_composed.transpose((0, 2, 1, 3))  # Γ(x_j, Γ(x_i, x_k))
-        - gamma_composed.transpose((0, 3, 1, 2))  # Γ(x_k, Γ(x_i, x_j))
+        + gamma_composed.swapaxes(1, 2)  # Γ(x_j, Γ(x_i, x_k))
+        - gamma_composed.swapaxes(1, 2).swapaxes(1, 3)  # Γ(x_k, Γ(x_i, x_j))
     )
 
     return H
@@ -142,7 +142,7 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
     """
     _, _, d, n0 = hessian_matrix.shape
     n1 = n_coefficients
-    sym_idx = get_symmetric_basis_indices(d)  # (d_sym, 2)
+    sym_idx = indices(get_symmetric_basis_indices(d), u)  # (d_sym, 2)
     d_sym = sym_idx.shape[0]
     j1, j2 = sym_idx[:, 0], sym_idx[:, 1]
 
@@ -150,8 +150,7 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
     hessian_matrix_sym = hessian_matrix[:, j1, j2, :]  # (n, d_sym, n0)
 
     # Double off-diagonals to account for multiplicity in the weak formulation
-    diag_mask = j1 == j2
-    weights = np.where(diag_mask, 1.0, 2.0).astype(hessian_matrix.dtype)
+    weights = 1 + (j1 != j2)
     hessian_matrix_sym = hessian_matrix_sym * weights[None, :, None]
 
     # Contract to form weak matrix: integrate φ_i * H_sym[p,S,I] * μ_p

@@ -12,6 +12,8 @@ import numpy as np
 from opt_einsum import contract
 from scipy.special import comb
 
+from diffusion_geometry._array import asarray, eye, indices, namespace
+
 # from diffusion_geometry.src import basis_utils
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.tensors.tensor02.tensor02 import Tensor02
@@ -23,9 +25,10 @@ from diffusion_geometry.utils.batch_utils import _infer_batch_shape, compatible_
 
 
 if TYPE_CHECKING:
-    from .form_space import FormSpace
     from diffusion_geometry.core import DiffusionGeometry
     from diffusion_geometry.tensors import Function, VectorField
+
+    from .form_space import FormSpace
 
 
 def _wedge_product(a: "Form", b: "Form") -> "Form":
@@ -55,7 +58,6 @@ def _wedge_product(a: "Form", b: "Form") -> "Form":
     ), "Forms must have compatible batch shapes."
 
     d = a.dg.dim
-    n1 = a.dg.n_coefficients
     n = a.dg.n
 
     k_total = k1 + k2
@@ -89,11 +91,11 @@ def _wedge_product(a: "Form", b: "Form") -> "Form":
     # Gather components: (..., n, L) where L = n_out * n_splits
     # a_vals corresponds to coefficients a_I
     # b_vals corresponds to coefficients b_J
-    a_vals = a_pw[..., left_idx]
-    b_vals = b_pw[..., right_idx]
+    a_vals = a_pw[..., indices(left_idx, a_pw)]
+    b_vals = b_pw[..., indices(right_idx, b_pw)]
 
     # Compute term contributions: s ⋅ α_I ⋅ β_J
-    products = a_vals * b_vals * parity_signs
+    products = a_vals * b_vals * asarray(parity_signs.copy(), a_pw)
 
     # 3. Accumulate into result basis:
     # The summation is over all splits I ∪ J = K.
@@ -140,11 +142,11 @@ def wedge_operator(a: "Form", l: "int"):
     k = a.degree
     n1 = a.dg.n_coefficients
 
-    a_coeff = a.coeffs.copy()
-    b_coeff = np.eye(n1 * int(comb(d, l)))
+    a_coeff = a.coeffs
+    b_coeff = eye(n1 * int(comb(d, l)), a_coeff)
 
     # broadcast a_coeff to match b_coeff shape
-    a_coeff_broadcasted = np.broadcast_to(
+    a_coeff_broadcasted = namespace(a_coeff).broadcast_to(
         a_coeff[None, ...], (b_coeff.shape[0],) + a_coeff.shape
     )
 
@@ -436,7 +438,7 @@ class Form(Tensor):
             coexact_part = coexact_potential.codifferential()
         else:
             coexact_potential = None
-            coexact_part = self.space.wrap(np.zeros_like(self.coeffs))
+            coexact_part = self.space.wrap(namespace(self.coeffs).zeros_like(self.coeffs))
 
         harmonic_part = self - exact_part - coexact_part
         return exact_potential, coexact_potential, harmonic_part

@@ -3,7 +3,10 @@ Utility functions for batch handling.
 """
 
 from __future__ import annotations
+
 import numpy as np
+
+from diffusion_geometry._array import asarray
 
 
 def compatible_batches(shape1: tuple[int, ...], shape2: tuple[int, ...]) -> bool:
@@ -51,7 +54,7 @@ def _infer_batch_shape(
     batch_shape : tuple of int
         The leading batch dimensions.
     """
-    arr = np.asarray(array)
+    arr = asarray(array)
     assert arr.ndim >= len(
         expected_tail
     ), f"{name} coefficients must have at least one dimension"
