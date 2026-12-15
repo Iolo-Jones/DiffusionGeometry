@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from opt_einsum import contract
 
-from diffusion_geometry._array import eye, is_torch, namespace
+from diffusion_geometry._array import eye, is_torch, namespace, promote_for_signal
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
@@ -283,9 +283,13 @@ class LinearOperator:
         return eigenvalues, self.domain.wrap(np.real_if_close(modes.T))
 
     @cached_property
+    def _checked_energy(self):
+        return _CheckedEnergy(self)
+
+    @cached_property
     def _energy_modes(self):
         """Share one full dense eigendecomposition across times and tolerances."""
-        energy = _CheckedEnergy(self)
+        energy = self._checked_energy
         eigenvalues, coordinates = energy._full_spectrum()
         modes = energy.basis @ coordinates
         # For modes V orthonormal in G, the amplitudes of f are V*Gf.
@@ -295,12 +299,14 @@ class LinearOperator:
             return eigenvalues.clamp_min(0), modes, amplitudes
         return np.maximum(eigenvalues, 0), modes, amplitudes
 
-    def _spectral_action(self, parameter, name, response):
-        """Multiply each mode by response(λ) and reconstruct the field."""
+    @staticmethod
+    def _check_parameter(parameter, name):
         if isinstance(parameter, bool) or not isinstance(parameter, Real):
             raise ValueError(f"{name} must be a real number.")
         if not np.isfinite(parameter) or parameter < 0:
             raise ValueError(f"{name} must be finite and nonnegative.")
+
+    def _spectral_action(self, response):
         eigenvalues, modes, amplitudes = self._energy_modes
         matrix = (modes * response(eigenvalues)) @ amplitudes
         return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
@@ -322,7 +328,8 @@ class LinearOperator:
             constants are the only modes retained by tol, applying this
             operator gives the weighted mean. Uses the full dense spectrum.
         """
-        return self._spectral_action(tol, "tol", lambda values: values <= tol)
+        self._check_parameter(tol, "tol")
+        return self._spectral_action(lambda values: values <= tol)
 
     def heat_flow(self, time: float) -> "LinearOperator":
         """
@@ -337,10 +344,19 @@ class LinearOperator:
         -------
         LinearOperator
             Heat evolution on the retained space. At t = 0 this projects
-            onto that space. Shares the full dense spectrum with
-            harmonic_projection.
+            onto that space. Trainable torch operators use the matrix
+            exponential. Fixed operators reuse their spectral decomposition.
         """
-        return self._spectral_action(time, "time", lambda values: namespace(values).exp(-values * time))
+        self._check_parameter(time, "time")
+        energy = self._checked_energy
+        if is_torch(energy.reduced) and energy.reduced.requires_grad:
+            # exp(−tH) is smooth even where individual eigenvectors of H
+            # are undefined. Restrict with Q*G and lift back with Q.
+            q = energy.basis
+            heat = namespace(q).linalg.matrix_exp(-time * energy.reduced)
+            matrix = q @ heat @ (q.mH @ energy.gram)
+            return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
+        return self._spectral_action(lambda values: namespace(values).exp(-values * time))
 
     def inverse(self, *, rcond: float | None = None) -> "LinearOperator":
         """Return the spectral pseudo-inverse of the operator."""
@@ -431,7 +447,8 @@ class LinearOperator:
         ), f"Input tensor belongs to {tensor_obj.space}, expected {self.domain}."
 
         coeffs_flat, batch_shape = _flatten_batch_dims(tensor_obj.coeffs)
-        result_flat = contract("bi,oi->bo", coeffs_flat, self.matrix)
+        matrix = promote_for_signal(self.matrix, coeffs_flat)
+        result_flat = contract("bi,oi->bo", coeffs_flat, matrix)
         result = _restore_batch_dims(result_flat, batch_shape)
         return self.codomain.wrap(result)
 
