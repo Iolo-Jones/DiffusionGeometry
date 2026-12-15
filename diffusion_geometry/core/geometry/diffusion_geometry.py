@@ -24,25 +24,22 @@ from diffusion_geometry.utils.batch_utils import compatible_batches
 
 class DiffusionGeometry:
     """
-    Represent functions and differential forms on a finite sample.
+    A diffusion geometry framework for discrete data.
 
-    Column i of function_basis contains the values of φᵢ. A function
-    has the form ∑ᵢ cᵢ φᵢ. A one-form has the form ∑ᵢⱼ aᵢⱼ φᵢ dxⱼ,
-    where xⱼ is an immersion coordinate. For forms and tensors only
-    the first n_coefficients columns contribute.
+    This class provides a global coordinate-free representation of differential
+    operators (Laplacian, exterior derivative, Hessian, etc.) by expanding all
+    objects in a basis of coefficient functions {φ_i} and the derivatives of
+    the immersion/embedding coordinates.
 
-    The weak function Laplacian has entries Mᵢⱼ = ∫ Γ(φᵢ, φⱼ) dμ.
-    If Gᵢⱼ = ∫ φᵢ φⱼ dμ, a mode solves Mc = λGc on the retained trials.
-    The kernel eigenfunctions supply trials. Changing μ can change
-    the modes even with those trials fixed.
+    Given coefficient functions {φ_i} of the Laplacian (ordered by ascending
+    eigenvalues), the Dirichlet energy E(φ_i) increases with i. Restricting to
+    the first n_coefficients allows for a low-rank approximation of the
+    geometric structures.
 
-    A kernel P chooses the next point in a walk. A measure μ chooses
-    how much each starting point contributes to an integral. For example,
-    the energy of f is ∑ᵢ μᵢ Γ(f, f)(i).
-
-    All from_* constructors give each point mass 1/n by default. Supply
-    an array of masses, use measure="kernel" for a kernel or point cloud,
-    or use measure="degree" for an edge list.
+    The Markov kernel decides how the random walk moves, which defines the
+    carré du champ Γ. The measure μ decides how much each point counts in an
+    integral, such as the energy ∫ Γ(f, f) dμ = ∑_p μ_p Γ(f, f)(p). Every
+    constructor uses the uniform measure μ_p = 1/n by default.
     """
 
     def __init__(

@@ -96,7 +96,9 @@ class SparseWalk:
 
     def generator(self, f, *, rows=None):
         """
-        Compute the mean change per unit time, Lf(i) = (Pf(i) − f(i)) / ρᵢ.
+        Apply the generator, the mean change per unit time:
+
+            Lf(i) = (Pf(i) − f(i)) / ρᵢ.
 
         Supply one scalar f[i] per vertex. Returns one value per starting
         vertex in rows, in the order given, or all n values by default.
@@ -109,7 +111,7 @@ class SparseWalk:
 
     def gamma(self, f, h, *, rows=None, use_mean_centres=False, block_bytes=1024**2):
         """
-        Pair changes in two measurements over one step from vertex i.
+        Carré du champ of f and h at each starting vertex i,
 
         Γᵢ(f, h) = Σⱼ P[i, j] (f(j) − f(i)) (h(j) − h(i)) / (2ρᵢ).
 
@@ -124,8 +126,8 @@ class SparseWalk:
             destinations. A deterministic step then has zero energy even
             when it changes f.
         block_bytes : int or None, optional
-            Budget for temporary outer products, in bytes (default 1 MiB).
-            Process at least one edge per block. None processes all at once.
+            Memory budget for the per-edge outer products (default 1 MiB).
+            None computes all edges at once.
 
         Returns
         -------
@@ -144,7 +146,7 @@ class SparseWalk:
 
     def gamma2(self, f, h=None, *, rows=None):
         """
-        Compare the change in Γ with the effect of diffusing each function.
+        Iterated carré du champ Γ₂ of f and h at each starting vertex,
 
         2Γ₂(f, h) = LΓ(f, h) − Γ(Lf, h) − Γ(f, Lh).
 
