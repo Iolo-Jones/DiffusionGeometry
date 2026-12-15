@@ -3,23 +3,29 @@
 from functools import cached_property
 
 import numpy as np
+from opt_einsum import contract
 from scipy import sparse
 
+from diffusion_geometry._array import asarray, is_torch, namespace
+from diffusion_geometry._array import indices as device_indices
+
 from .core import DiffusionGeometry
-from .core.diffusion.sparse_walk import SparseWalk
 from .core.diffusion.carre_du_champ import gamma_02, gamma_02_sym, gamma_compound
+from .core.diffusion.sparse_walk import SparseWalk
 from .operators import LinearOperator
 from .utils.indices import validate_indices
 
 
 def _point_values(values, n):
-    values = np.asarray(values)
+    values = asarray(values)
     if values.shape[:1] != (n,):
         raise ValueError(f"Expected {n} points on the first axis.")
     return values
 
 
 def _measure(space):
+    if is_torch(space.measure):
+        return space.measure
     weights = np.asarray(space.measure, dtype=float)
     if weights.shape != (space.n,) or not np.all(np.isfinite(weights) & (weights >= 0)):
         raise ValueError("Expected one finite nonnegative weight per point.")
@@ -48,7 +54,13 @@ class IndexMap:
     def __init__(self, source: DiffusionGeometry, target: DiffusionGeometry, indices):
         self.source = source
         self.target = target
-        self.indices = validate_indices(indices, source.n, target.n)
+        if is_torch(source.measure):
+            ids = device_indices(indices, source.measure)
+            if ids.shape != (source.n,) or ((ids < 0) | (ids >= target.n)).any():
+                raise ValueError("Expected one valid target index per source point.")
+            self.indices = ids.clone()
+        else:
+            self.indices = validate_indices(indices, source.n, target.n)
 
     def pullback_values(self, values) -> np.ndarray:
         """
@@ -65,10 +77,14 @@ class IndexMap:
             Row i is values[indices[i]]. No fitting is involved.
             For a map between coefficient spaces use function_pullback().
         """
+        values = asarray(values, self.target.measure)
         return _point_values(values, self.target.n)[self.indices]
 
     def pushforward_measure(self) -> np.ndarray:
         """Return the mass ν(y) = ∑_{F(x)=y} μ_X(x) at each of the target.n points."""
+        if is_torch(self.indices):
+            weights = self.source.measure
+            return weights.new_zeros(self.target.n).index_add(0, self.indices, weights)
         return np.bincount(
             self.indices, weights=_measure(self.source), minlength=self.target.n
         )
@@ -83,16 +99,21 @@ class IndexMap:
         """
         mass = self.pushforward_measure()
         weights = _measure(self.target)
-        if np.any((weights == 0) & (mass > 0)):
+        if ((weights == 0) & (mass > 0)).any():
             return np.inf
         positive = weights > 0
-        return float(np.max(mass[positive] / weights[positive], initial=0))
+        ratios = mass[positive] / weights[positive]
+        return ratios.max() if len(ratios) else 0.
 
     def _normalised_fibre_sum(self, values, denominator):
         """Sum μ_X(x) g(x) over each fibre, then divide by its chosen mass."""
-        values = _point_values(values, self.source.n)
+        values = _point_values(asarray(values, self.source.measure), self.source.n)
         axes = (1,) * (values.ndim - 1)
         weighted = values * _measure(self.source).reshape((-1,) + axes)
+        if is_torch(weighted):
+            sums = weighted.new_zeros((self.target.n,) + values.shape[1:])
+            sums.index_add_(0, self.indices, weighted)
+            return sums / denominator.masked_fill(denominator == 0, 1).reshape((-1,) + axes)
         sums = np.zeros((self.target.n,) + values.shape[1:], dtype=weighted.dtype)
         np.add.at(sums, self.indices, weighted)
         divisor = denominator.reshape((-1,) + axes)
@@ -108,7 +129,7 @@ class IndexMap:
         has zero mass too. Otherwise no adjoint on L² classes exists.
         """
         weights = _measure(self.target)
-        if np.any((weights == 0) & (self.pushforward_measure() > 0)):
+        if ((weights == 0) & (self.pushforward_measure() > 0)).any():
             raise ValueError("Positive source mass maps to a zero-weight target point.")
         return self._normalised_fibre_sum(values, weights)
 
@@ -231,8 +252,8 @@ class IndexMap:
         x, y = self.source, self.target
         coeffs = field.coeffs @ self.along.differential_matrix.T
         blocks = coeffs.reshape(coeffs.shape[:-1] + (x.n_coefficients, y.dim))
-        return np.einsum("pi,...il,prl->...pr", _coefficient_basis(x), blocks,
-                         self.along.target_metric, optimize=True)
+        return contract("pi,...il,prl->...pr", _coefficient_basis(x), blocks,
+                         self.along.target_metric)
 
     def pushforward_field(self, field):
         """Fit a single vector field on Y from a vector field on X.
@@ -268,13 +289,30 @@ class IndexMap:
         edge costs nothing. A step whose image is impossible on Y gives
         infinite stretch. The integration weights play no role here.
         """
-        source = source_walk.edge_rates().tocoo()
+        source = source_walk.edge_rates()
         target = target_walk.edge_rates()
         if source.shape[0] != self.source.n or target.shape[0] != self.target.n:
             raise ValueError("Walk sizes must match the source and target sizes.")
 
         # At x add the rates of all steps arriving at the same target y.
         # A single indicator function at y attains the corresponding ratio.
+        if is_torch(source):
+            from .core.diffusion.torch_sparse import coo
+
+            i, j = source.indices()
+            n = self.target.n
+            rates = coo(i, self.indices[j], source.values(), (self.source.n, n))
+            i, j = rates.indices()
+            keep = self.indices[i] != j
+            if not keep.any():
+                return 0.
+            keys = target.indices()[0] * n + target.indices()[1]
+            query = (self.indices[i] * n + j)[keep]
+            where = namespace(keys).searchsorted(keys, query)
+            if (where == len(keys)).any() or (keys[where] != query).any():
+                return np.inf
+            return (rates.values()[keep] / target.values()[where]).max().sqrt()
+        source = source.tocoo()
         rates = sparse.csr_matrix(
             (source.data, (source.row, self.indices[source.col])),
             shape=(self.source.n, self.target.n),
@@ -302,17 +340,18 @@ def _trial_basis(gram, load):
     Only roundoff counts as null here. A deliberate cutoff in a subsequent
     fit can omit small directions that still contribute to a norm bound.
     """
-    values, vectors = np.linalg.eigh(gram)
-    tol = len(values) * np.finfo(values.dtype).eps
-    threshold = tol * np.max(np.abs(values), initial=0)
-    if np.any(values < -threshold):
+    xp = namespace(gram)
+    values, vectors = xp.linalg.eigh(gram)
+    tol = len(values) * xp.finfo(values.dtype).eps
+    threshold = tol * abs(values).max() if len(values) else 0
+    if (values < -threshold).any():
         raise ValueError("Expected a positive semidefinite Gram matrix.")
     keep = values > threshold
     if not keep.all():
-        defect = np.linalg.norm(load @ vectors[:, ~keep])
-        if defect > 32 * tol * np.linalg.norm(load):
+        defect = xp.linalg.norm(load @ vectors[:, ~keep])
+        if defect > 32 * tol * xp.linalg.norm(load):
             return None
-    return vectors[:, keep] / np.sqrt(values[keep])
+    return vectors[:, keep] / xp.sqrt(values[keep])
 
 
 def _squared_norm(gram, image_gram):
@@ -321,7 +360,10 @@ def _squared_norm(gram, image_gram):
     if basis is None:
         return np.inf
     reduced = basis.conj().T @ image_gram @ basis
-    return float(np.max(np.linalg.eigvalsh(reduced), initial=0))
+    if not len(reduced):
+        return 0.
+    largest = namespace(reduced).linalg.eigvalsh(reduced).max()
+    return largest.clamp_min(0) if is_torch(largest) else max(0., largest)
 
 
 def _coefficient_basis(space):
@@ -335,8 +377,8 @@ def _integrated_pairings(left, right, metric, weights):
     Flatten (function, coordinate) together on each side, matching the
     coefficient order of FormSpace and Tensor02Space.
     """
-    load = np.einsum(
-        "p,pi,pj,prl->irjl", weights, left.conj(), right, metric, optimize=True
+    load = contract(
+        "p,pi,pj,prl->irjl", weights, left.conj(), right, metric
     )
     return load.reshape(left.shape[1] * metric.shape[1], right.shape[1] * metric.shape[2])
 
@@ -361,8 +403,8 @@ class AlongMap:
 
     def frame_ranks(self):
         """Pointwise ranks of the target frame and of its pullback."""
-        return (np.linalg.matrix_rank(self.target_metric),
-                np.linalg.matrix_rank(self.pulled_metric))
+        return (namespace(self.gram).linalg.matrix_rank(self.target_metric),
+                namespace(self.gram).linalg.matrix_rank(self.pulled_metric))
 
     def _integrated_metric(self, metric):
         x = self.mapping.source
@@ -380,7 +422,7 @@ class AlongMap:
 
     def stretch_bound(self):
         """Greatest trial length ratio, infinite if a null direction gains length."""
-        return np.sqrt(_squared_norm(self.gram, self.pullback_gram))
+        return _squared_norm(self.gram, self.pullback_gram) ** .5
 
     @cached_property
     def differential_matrix(self):
@@ -401,5 +443,5 @@ class AlongMap:
             raise ValueError("Differential depends on a Gram-null source direction.")
         if not basis.shape[1]:
             return np.inf
-        values = np.linalg.eigvalsh(basis.conj().T @ image @ basis)
-        return np.sqrt(max(0., values[0]))
+        values = namespace(gram).linalg.eigvalsh(basis.conj().T @ image @ basis)
+        return values[0].clamp_min(0).sqrt() if is_torch(values) else np.sqrt(max(0., values[0]))

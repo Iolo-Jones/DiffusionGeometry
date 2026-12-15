@@ -1,11 +1,26 @@
-from functools import cached_property, lru_cache
+from functools import cached_property, wraps
 from typing import Tuple
 
 import numpy as np
 
-from diffusion_geometry.core import gamma_compound, ImmersedMarkovTriple
 from diffusion_geometry import operators
+from diffusion_geometry._array import namespace
+from diffusion_geometry.core import ImmersedMarkovTriple, gamma_compound
+
 from .geometry_engine import GeometryEngine
+
+
+def cache_by_degree(method):
+    """Keep computed forms and operators alive only as long as their geometry."""
+    @wraps(method)
+    def cached(self, k):
+        cache = self.__dict__.setdefault("_by_degree", {})
+        key = (method, k)
+        if key not in cache:
+            cache[key] = method(self, k)
+        return cache[key]
+
+    return cached
 
 
 class DiffusionGeometryCache(GeometryEngine):
@@ -14,7 +29,7 @@ class DiffusionGeometryCache(GeometryEngine):
     """
 
     def __init__(self, data: ImmersedMarkovTriple, xp=None):
-        super().__init__(xp=xp)
+        super().__init__(xp=namespace(data.function_basis) if xp is None else xp)
         self.triple = data
 
     @cached_property
@@ -93,7 +108,7 @@ class DiffusionGeometryCache(GeometryEngine):
                 self.triple.data_matrix, self.triple.immersion_coords
             )
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def gamma_coords_compound(self, k: int) -> Tuple[np.ndarray, np.ndarray]:
         """
         Compute and cache the compound matrix of gamma_coords and its determinants.

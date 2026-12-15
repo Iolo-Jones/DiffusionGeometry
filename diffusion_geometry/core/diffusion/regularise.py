@@ -2,6 +2,8 @@ from functools import partial
 
 import numpy as np
 
+from diffusion_geometry._array import is_torch, namespace
+
 
 def regularise_diffusion(
     x: np.ndarray, kernel: np.ndarray, nbr_indices: np.ndarray
@@ -58,6 +60,14 @@ def _project(x, *, basis, measure):
 
 def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
     """Prepare the basis once and return the map x ↦ B B* W x."""
+    if is_torch(u):
+        root = measure.sqrt()[:, None]
+        dual = namespace(u).linalg.pinv(root * u) * root.T
+
+        def project(x):
+            return (u @ (dual @ x.reshape(len(u), -1))).reshape(x.shape)
+
+        return project
     return partial(_project, basis=_bandlimit_basis(u, measure), measure=measure)
 
 

@@ -3,6 +3,7 @@
 import numpy as np
 from scipy import sparse
 
+from ._array import asarray, is_torch, namespace
 from .core.diffusion.sparse_walk import SparseWalk
 from .utils.indices import validate_indices
 
@@ -79,6 +80,14 @@ class GraphComplex:
         vertex a unit loop so it has positive mass and stays in place.
         """
         walk = SparseWalk(adjacency, adjacency=True)
+        if is_torch(adjacency):
+            a = adjacency.to_sparse_coo().coalesce()
+            reverse = a.t().coalesce()
+            xp = namespace(a)
+            if not xp.equal(a.indices(), reverse.indices()) or not xp.equal(a.values(), reverse.values()):
+                raise ValueError("Expected symmetric adjacency")
+            degrees = walk._transition.degrees
+            return cls(walk, measure=degrees / degrees.sum())
         adjacency = sparse.csr_matrix(adjacency, dtype=float)
         if (adjacency != adjacency.T).nnz:
             raise ValueError("Expected symmetric adjacency")
@@ -89,55 +98,74 @@ class GraphComplex:
     def __init__(self, walk: SparseWalk, *, measure):
         rates = walk.edge_rates()
         n = rates.shape[0]
-        mu = np.asarray(measure)
-        if (
-            n == 0 or mu.shape != (n,) or mu.dtype.kind not in "iuf"
-            or not np.isfinite(mu).all() or np.any(mu <= 0)
-        ):
-            raise ValueError("Expected one finite positive mass per vertex")
-        mu = mu.astype(float)
+        xp = namespace(rates)
+        if is_torch(rates):
+            from . import _torch_graph
 
-        # A holding step has zero increment. edge_rates omits these loops.
-        support = rates.astype(bool)
-        if (support != support.T).nnz:
-            raise ValueError("Detailed balance requires reciprocal edges")
-        self.edges = np.column_stack(sparse.triu(rates, k=1, format="csr").nonzero())
-        self.directed_edges = np.stack(
-            (self.edges, self.edges[:, ::-1]), axis=1
-        ).reshape(-1, 2)
+            mu, self.edges, self.directed_edges, edge_rates = _torch_graph.complex_data(rates, measure)
+            self.triangles = _torch_graph.triangles(self.edges, n)
+        else:
+            mu = np.asarray(measure)
+            if (
+                n == 0 or mu.shape != (n,) or mu.dtype.kind not in "iuf"
+                or not np.isfinite(mu).all() or np.any(mu <= 0)
+            ):
+                raise ValueError("Expected one finite positive mass per vertex")
+            mu = mu.astype(float)
 
-        # Integrating Γ(f,f) assigns weight μᵢaᵢⱼ to |f(j) − f(i)|².
-        i, j = self.directed_edges.T
-        edge_rates = np.asarray(rates[i, j]).ravel() if i.size else np.empty(0)
-        edge_weights = mu[i] * edge_rates
-        if not np.allclose(edge_weights[::2], edge_weights[1::2], rtol=1e-10, atol=0):
+            # A holding step has zero increment. edge_rates omits these loops.
+            support = rates.astype(bool)
+            if (support != support.T).nnz:
+                raise ValueError("Detailed balance requires reciprocal edges")
+            self.edges = np.column_stack(sparse.triu(rates, k=1, format="csr").nonzero())
+            self.directed_edges = np.stack(
+                (self.edges, self.edges[:, ::-1]), axis=1
+            ).reshape(-1, 2)
+
+            # Integrating Γ(f,f) assigns weight μᵢaᵢⱼ to |f(j) − f(i)|².
+            i, j = self.directed_edges.T
+            edge_rates = np.asarray(rates[i, j]).ravel() if i.size else np.empty(0)
+            self.triangles = _triangles(self.edges, n)
+            # Number edges from one in the sparse lookup, reserving zero for gaps.
+            self._edge_numbers = sparse.csr_matrix(
+                (np.arange(1, len(i) + 1), (i, j)), shape=(n, n)
+            )
+
+        edge_weights = mu[self.directed_edges[:, 0]] * edge_rates
+        tolerance = max(1e-10, 8 * xp.finfo(mu.dtype).eps)
+        if not xp.allclose(edge_weights[::2], edge_weights[1::2], rtol=tolerance, atol=0):
             raise ValueError("Vertex masses do not satisfy detailed balance")
 
-        self.triangles = _triangles(self.edges, n)
-        # Number edges from one in the sparse lookup, reserving zero for gaps.
-        self._edge_numbers = sparse.csr_matrix(
-            (np.arange(1, len(i) + 1), (i, j)), shape=(n, n)
-        )
         # Follow i → j → k → i. Each reverse edge is adjacent to its partner.
         a = self.triangles
-        b = np.roll(a, -1, axis=1)
-        forward = self._edge_columns(a.ravel(), b.ravel()).reshape(-1, 3)
+        b = xp.roll(a, -1, 1)
+        if is_torch(rates):
+            forward = _torch_graph.edge_columns(self.edges, n, a, b)
+        else:
+            forward = self._edge_columns(a.ravel(), b.ravel()).reshape(-1, 3)
         reverse = forward ^ 1
-        boundaries = np.column_stack((forward, reverse)).repeat(3, axis=0)
+        boundaries = xp.column_stack((forward, reverse))
+        if is_torch(rates):
+            boundaries = boundaries.repeat_interleave(3, dim=0)
+        else:
+            boundaries = boundaries.repeat(3, axis=0)
 
         # At each base multiply the rates towards the other two vertices.
         outgoing = edge_rates[forward]
-        backward = np.roll(edge_rates[reverse], 1, axis=1)
+        backward = xp.roll(edge_rates[reverse], 1, 1)
         triangle_weights = mu[a] * outgoing * backward
         self.weights = (mu, edge_weights, triangle_weights.ravel())
-        if any(not np.all(np.isfinite(w) & (w > 0)) for w in self.weights):
+        if any(not (xp.isfinite(w) & (w > 0)).all() for w in self.weights):
             raise ValueError("Edge and triangle weights must be positive and finite")
 
         # d₀ takes a difference. d₁ subtracts reverse from forward circulation.
-        d0 = _incidence(self.directed_edges, [-1, 1], n)
-        d1 = _incidence(
-            boundaries, [1, 1, 1, -1, -1, -1], len(edge_weights)
-        )
+        signs = [1, 1, 1, -1, -1, -1]
+        if is_torch(rates):
+            d0 = _torch_graph.incidence(self.directed_edges, [-1, 1], n, mu)
+            d1 = _torch_graph.incidence(boundaries, signs, len(edge_weights), mu)
+        else:
+            d0 = _incidence(self.directed_edges, [-1, 1], n)
+            d1 = _incidence(boundaries, signs, len(edge_weights))
         self._d = (d0, d1)
 
     def _edge_columns(self, i, j):
@@ -150,7 +178,7 @@ class GraphComplex:
 
     def d(self, k):
         """
-        Return the CSR matrix of dₖ from degree k to degree k+1.
+        Return the sparse matrix of dₖ from degree k to degree k+1.
 
         k = 0: (d₀f)(i,j) = f(j) − f(i). Shape (2E, n).
         k = 1: (d₁α)(i,j,k) sums α(i,j) − α(j,i) cyclically.
@@ -162,19 +190,23 @@ class GraphComplex:
 
     def codifferential(self, k):
         """
-        Return the CSR adjoint δₖ from degree k to k−1, for k = 1 or 2.
+        Return the sparse adjoint δₖ from degree k to k−1, for k = 1 or 2.
 
         With Wₖ = diag(weights[k]), δₖ = Wₖ₋₁⁻¹ dₖ₋₁ᵀ Wₖ.
         This makes ⟨dα, β⟩ₖ = ⟨α, δβ⟩ₖ₋₁ in the weighted inner products.
         """
         if k not in (1, 2):
             raise ValueError("The codifferential starts in degree 1 or 2")
+        if is_torch(self.weights[0]):
+            from ._torch_graph import adjoint
+
+            return adjoint(self.d(k - 1), self.weights[k - 1], self.weights[k])
         adjoint = self.d(k - 1).T.multiply(self.weights[k][None, :])
         return adjoint.multiply(1 / self.weights[k - 1][:, None]).tocsr()
 
     def laplacian(self, k):
         """
-        Return the square CSR matrix Δₖ = dδ + δd on degree k.
+        Return the square sparse matrix Δₖ = dδ + δd on degree k.
 
         For functions (k = 0), Δ₀ is minus the walk generator. For edge
         fields (k = 1), both terms contribute. The complex stops at
@@ -196,11 +228,11 @@ class GraphComplex:
         The symmetric part is harmonic. An unfilled cycle can contribute
         further harmonic fields in the antisymmetric part.
         """
-        alpha = np.asarray(alpha)
+        alpha = asarray(alpha, self.weights[0])
         if alpha.shape[:1] != self.weights[1].shape:
             raise ValueError("Expected one value per directed edge")
         pairs = alpha.reshape(len(self.edges), 2, *alpha.shape[1:])
-        reverse = pairs[:, ::-1].reshape(alpha.shape)
+        reverse = (pairs.flip(1) if is_torch(alpha) else pairs[:, ::-1]).reshape(alpha.shape)
         return 0.5 * alpha - 0.5 * reverse, 0.5 * alpha + 0.5 * reverse
 
     def pullback_matrices(self, target, indices):
@@ -217,12 +249,16 @@ class GraphComplex:
 
         Returns
         -------
-        tuple of three CSR matrices
+        tuple of three sparse matrices
             In degrees 0, 1 and 2, rows index source components and columns
             index target components. Each matrix reads the value at the
             image, e.g. (σ*α)(i,j) = α(σ(i),σ(j)). Collapsed edges and
             triangles give zero. Reversing a triangle changes its sign.
         """
+        if is_torch(self.weights[0]):
+            from ._torch_graph import pullback
+
+            return pullback(self, target, indices)
         sigma = validate_indices(indices, len(self.weights[0]), len(target.weights[0]))
         functions = _incidence(sigma[:, None], [1], len(target.weights[0]))
 

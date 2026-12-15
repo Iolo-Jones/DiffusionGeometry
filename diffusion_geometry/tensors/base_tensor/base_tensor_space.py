@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from functools import cached_property
 from typing import TYPE_CHECKING
+
 import numpy as np
-
 from opt_einsum import contract
-from .metric_gram import gram
 
+from diffusion_geometry._array import eye, is_torch, namespace
+
+from .metric_gram import gram
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
@@ -148,7 +150,7 @@ class BaseTensorSpace:
     # Gram matrix and basis
     # -------------------------------------------------------------------------
 
-    @property
+    @cached_property
     def gram(self) -> "np.ndarray":
         """
         Gram matrix.
@@ -165,23 +167,27 @@ class BaseTensorSpace:
     def _is_orthonormal(self) -> bool:
         """Check if the Gram matrix is approximately the identity matrix."""
         gram = self.gram
-        eye = np.eye(gram.shape[0], dtype=gram.dtype)
-        return np.allclose(gram, eye, atol=1e-12, rtol=1e-12)
+        if is_torch(gram):
+            # Comparing to identity would synchronise the GPU. A trainable
+            # basis also needs the derivative of the Gram inverse.
+            return False
+        return np.allclose(gram, eye(len(gram), gram), atol=1e-12, rtol=1e-12)
 
     @cached_property
     def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:
         """Eigenvalues and eigenvectors of the Gram matrix with spectral cutoff."""
-        evals, evecs = np.linalg.eigh(self.gram)
+        evals, evecs = namespace(self.gram).linalg.eigh(self.gram)
         keep = evals > self.dg.rcond
         return evals[keep], evecs[:, keep]
 
     @cached_property
     def gram_inv(self) -> np.ndarray:
         """Moore-Penrose pseudoinverse of the Gram matrix with spectral cutoff."""
+        if is_torch(self.gram):
+            return namespace(self.gram).linalg.pinv(
+                self.gram, atol=self.dg.rcond, rtol=0., hermitian=True
+            )
         evals, evecs = self._gram_spectrum
-        if evecs.size == 0:
-            size = self.gram.shape[0]
-            return np.zeros((size, size))
         # Shape: (N, K), (K, N) -> (N, N)
         return contract("ik,kj->ij", evecs / evals, evecs.T)
 
@@ -189,9 +195,13 @@ class BaseTensorSpace:
     def orthonormal_basis(self) -> np.ndarray:
         """Orthonormal basis of the spectrally cutoff subspace."""
         evals, evecs = self._gram_spectrum
-        if evecs.size == 0:
-            return np.zeros((self.gram.shape[0], 0))
-        return evecs / np.sqrt(evals)
+        if is_torch(evals) and self.gram.requires_grad and len(evals) == self.dim:
+            # Cholesky whitening stays differentiable at repeated positive eigenvalues.
+            factor = namespace(evals).linalg.cholesky(self.gram)
+            return namespace(evals).linalg.solve_triangular(
+                factor.mH, eye(self.dim, self.gram), upper=True
+            )
+        return evecs / namespace(evals).sqrt(evals)
 
     # -------------------------------------------------------------------------
     # Create elements
@@ -215,5 +225,6 @@ class BaseTensorSpace:
             A tensor element of this space with zero coefficients.
         """
         coeff_shape = shape + (self.dim,)
-        coeffs = np.zeros(coeff_shape)
+        basis = self.dg.function_basis
+        coeffs = basis.new_zeros(coeff_shape) if is_torch(basis) else np.zeros(coeff_shape)
         return self.wrap(coeffs)

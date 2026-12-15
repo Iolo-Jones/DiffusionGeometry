@@ -10,19 +10,19 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-
 from opt_einsum import contract
+
 from diffusion_geometry import operators
+from diffusion_geometry._array import asarray, is_torch, namespace
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 from diffusion_geometry.utils.batch_utils import _infer_batch_shape
 
-
 if TYPE_CHECKING:
-    from .vector_field_space import VectorFieldSpace
     from diffusion_geometry.core import DiffusionGeometry
     from diffusion_geometry.tensors import Form, Function, Tensor02
+
+    from .vector_field_space import VectorFieldSpace
 
 
 class VectorField(Tensor):
@@ -102,7 +102,7 @@ class VectorField(Tensor):
         dg : DiffusionGeometry
             The diffusion geometry instance.
         """
-        data = np.asarray(data)
+        data = asarray(data, dg.function_basis)
         assert data.ndim >= 2 and data.shape[-2:] == (
             dg.n,
             dg.dim,
@@ -113,13 +113,12 @@ class VectorField(Tensor):
 
         # Reconstruct from ambient representation via least-squares fit.
         # Shape: (n * d, n1 * d)
-        quiver_map = dg.operators_engine.vector_field_to_quiver
+        basis = dg.function_basis[:, :dg.n_coefficients]
+        quiver_map = contract("pi,pab->paib", basis, dg.cache.gamma_coords)
         A = quiver_map.reshape(dg.n * dg.dim, dg.n_coefficients * dg.dim)
-        ATA = A.T @ A
-        ATb = data_flat @ A
-        try:
-            solution = np.linalg.solve(ATA, ATb.T).T
-        except np.linalg.LinAlgError:
+        if is_torch(A):
+            solution = (namespace(A).linalg.pinv(A, rtol=dg.rcond) @ data_flat.T).T
+        else:
             solution = np.linalg.lstsq(A, data_flat.T, rcond=dg.rcond)[0].T
 
         coeffs = solution.reshape(batch_shape + (dg.n_coefficients * dg.dim,))

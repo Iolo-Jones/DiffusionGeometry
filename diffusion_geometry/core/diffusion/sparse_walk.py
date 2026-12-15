@@ -3,6 +3,8 @@
 import numpy as np
 from scipy import sparse
 
+from diffusion_geometry._array import asarray, is_torch
+
 from .carre_du_champ import _graph_pairing
 
 
@@ -16,7 +18,7 @@ class SparseWalk:
 
     Parameters
     ----------
-    matrix : scipy.sparse matrix, shape (n, n)
+    matrix : scipy.sparse matrix or torch tensor, shape (n, n)
         Transition probabilities P[i, j] from i to j, or edge weights if
         adjacency=True. Entries must be finite and nonnegative.
     adjacency : bool, default False
@@ -37,6 +39,12 @@ class SparseWalk:
     """
 
     def __init__(self, matrix, *, adjacency=False, bandwidths=None):
+        if is_torch(matrix):
+            from .torch_sparse import Transition
+
+            self._transition = Transition(matrix, adjacency, bandwidths)
+            self._rho = self._transition.rho
+            return
         if (not sparse.issparse(matrix) or matrix.ndim != 2
                 or matrix.shape[0] != matrix.shape[1]):
             raise ValueError("Expected a square sparse matrix")
@@ -88,6 +96,8 @@ class SparseWalk:
         The result is a new (n, n) CSR matrix. We omit the diagonal because
         staying at i makes every increment f(j) − f(i) zero.
         """
+        if is_torch(self._rho):
+            return self._transition.rates()
         rates = self._transition.copy()
         rates.data /= np.repeat(2 * self._rho, np.diff(rates.indptr))
         rates.setdiag(0)
@@ -101,9 +111,11 @@ class SparseWalk:
         Supply one scalar f[i] per vertex. Returns one value per starting
         vertex in rows, in the order given, or all n values by default.
         """
-        values = np.asarray(f)
+        values = asarray(f, self._rho)
         if values.shape != self._rho.shape:
             raise ValueError("Expected one scalar per vertex")
+        if is_torch(self._rho):
+            return self._transition.generator(values, rows)
         rows = self._rows(rows)
         return (self._transition[rows] @ values - values[rows]) / self._rho[rows]
 
@@ -132,9 +144,11 @@ class SparseWalk:
         ndarray, shape (len(rows), *F, *H)
             One pairing per component of f and h at each requested vertex.
         """
-        f, h = np.asarray(f), np.asarray(h)
+        f, h = asarray(f, self._rho), asarray(h, self._rho)
         if f.shape[:1] != self._rho.shape or h.shape[:1] != self._rho.shape:
             raise ValueError("Both functions need one value per vertex")
+        if is_torch(self._rho):
+            return self._transition.gamma(f, h, rows, use_mean_centres, block_bytes)
         all_rows = rows is None
         rows = self._rows(rows)
         transition = self._transition if all_rows else self._transition[rows]
@@ -152,10 +166,12 @@ class SparseWalk:
         Returns one scalar per vertex in rows, or all n values by default.
         Here Γ always uses increments from the starting vertex.
         """
-        f = np.asarray(f)
-        h = f if h is None else np.asarray(h)
+        f = asarray(f, self._rho)
+        h = f if h is None else asarray(h, self._rho)
         if f.shape != self._rho.shape or h.shape != self._rho.shape:
             raise ValueError("Expected one scalar per vertex")
+        if is_torch(self._rho):
+            return self._transition.gamma2(f, h, rows)
         rows = self._rows(rows)
 
         # The outer step needs Lf, Lh and Γ at the centres and their neighbours.

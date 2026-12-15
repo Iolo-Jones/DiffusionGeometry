@@ -8,12 +8,10 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-
 from opt_einsum import contract
+
 from diffusion_geometry import operators
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-
 from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 from diffusion_geometry.utils.basis_utils import symmetrise_tensor_coeffs
 from diffusion_geometry.utils.batch_utils import _infer_batch_shape
@@ -23,9 +21,10 @@ from diffusion_geometry.utils.batch_utils import _infer_batch_shape
 # from .base import Tensor, _infer_batch_shape, _from_pointwise_basis
 
 if TYPE_CHECKING:
-    from .tensor02_space import Tensor02Space
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors import VectorField, Tensor02Sym
+    from diffusion_geometry.tensors import Tensor02Sym
+
+    from .tensor02_space import Tensor02Space
 
 
 class Tensor02(Tensor):
@@ -140,7 +139,7 @@ class Tensor02(Tensor):
         ), f"T, X, and Y must share batch_shape; got T: {self.batch_shape}, X: {X.batch_shape}, Y: {Y.batch_shape}."
 
         dg = self.dg
-        n, n1, d = dg.n, dg.n_coefficients, dg.dim
+        n1, d = dg.n_coefficients, dg.dim
 
         # --- Reshape coefficients ---
         A = self.coeffs.reshape(self.batch_shape + (n1, d, d))  # (..., i, j, j')
@@ -235,7 +234,7 @@ class Tensor02(Tensor):
         n1, d = self.dg.n_coefficients, self.dg.dim
 
         coeffs = self.coeffs.reshape(self.batch_shape + (n1, d, d))
-        coeffs_T = np.swapaxes(coeffs, -1, -2)
+        coeffs_T = coeffs.swapaxes(-1, -2)
         coeffs_flat = coeffs_T.reshape(self.batch_shape + (n1 * d * d,))
         return self.dg.tensor02_space.wrap(coeffs_flat)
 

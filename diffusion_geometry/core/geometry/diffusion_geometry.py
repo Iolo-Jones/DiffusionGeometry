@@ -1,26 +1,44 @@
 from __future__ import annotations
 
-from functools import cached_property, lru_cache, partial
+from functools import cached_property, partial
 from typing import Optional, Union
 
 import numpy as np
 from opt_einsum import contract
 
+from diffusion_geometry import operators, tensors
+from diffusion_geometry._array import (
+    asarray,
+    eye,
+    indices,
+    is_torch,
+    namespace,
+    sqrt_nonnegative,
+)
 from diffusion_geometry.core import (
+    ImmersedMarkovTriple,
+    SymmetricKernelConstructor,
     carre_du_champ_graph,
     carre_du_champ_knn,
     knn_graph,
     markov_chain,
-    ImmersedMarkovTriple,
     regularise_diffusion,
-    SymmetricKernelConstructor,
 )
-
 from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
 from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
-from diffusion_geometry import operators, tensors
-
 from diffusion_geometry.utils.batch_utils import compatible_batches
+
+from .cache import cache_by_degree
+
+
+def _energy_form(kernel, neighbours, bandwidths, use_mean_centres):
+    if is_torch(kernel):
+        from ..diffusion.torch_ops import integrated_energy
+
+        return partial(integrated_energy, kernel=kernel, neighbours=neighbours,
+                       bandwidths=bandwidths, use_mean_centres=use_mean_centres)
+    return None
+
 
 class DiffusionGeometry:
     """
@@ -162,15 +180,20 @@ class DiffusionGeometry:
         use_mean_centres = kwargs.get("use_mean_centres", True)
         data_matrix = kwargs.get("data_matrix")
 
-        nbr_indices = np.asarray(nbr_indices)
-        kernel = np.asarray(kernel)
-        bandwidths = np.asarray(bandwidths) if bandwidths is not None else None
+        like = kernel if is_torch(kernel) else immersion_coords
+        if is_torch(like) and not like.is_floating_point():
+            like = like.float()
+        kernel = asarray(kernel, like)
+        if data_matrix is not None:
+            data_matrix = asarray(data_matrix, kernel)
+        bandwidths = asarray(bandwidths, kernel) if bandwidths is not None else None
 
         # Resolve any missing data using SymmetricKernelConstructor
         constructor = SymmetricKernelConstructor(
             nbr_indices=nbr_indices,
             kernel=kernel,
         )
+        nbr_indices = constructor.nbr_indices
         measure = constructor.resolve_measure(measure)
         function_basis = constructor.resolve_function_basis(
             n_function_basis, function_basis
@@ -189,7 +212,7 @@ class DiffusionGeometry:
         else:
             raise ValueError(f"Unknown regularisation method: {regularisation_method}")
 
-        immersion_regularise = regularise if regularise is not None else np.asarray
+        immersion_regularise = regularise if regularise is not None else asarray
         immersion_coords = constructor.resolve_immersion(
             immersion_regularise, data_matrix, immersion_coords
         )
@@ -203,12 +226,11 @@ class DiffusionGeometry:
             use_mean_centres=use_mean_centres,
         )
 
-
-        # Create the ImmersedMarkovTriple with all this data
         triple = ImmersedMarkovTriple(
             function_basis=function_basis,
             measure=measure,
             carre_du_champ=cdc,
+            energy=_energy_form(kernel, nbr_indices, bandwidths, use_mean_centres),
             immersion_coords=immersion_coords,
             data_matrix=data_matrix,
             regularise=regularise,
@@ -254,6 +276,8 @@ class DiffusionGeometry:
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
+        if is_torch(nbr_distances):
+            nbr_indices = indices(nbr_indices, nbr_distances)
         kernel, bandwidths = markov_chain(
             nbr_distances=nbr_distances,
             nbr_indices=nbr_indices,
@@ -284,14 +308,20 @@ class DiffusionGeometry:
 
         Parameters
         ----------
-        data_matrix : np.ndarray
-            The input data matrix (n_samples, n_features).
+        data_matrix : NumPy array or torch tensor
+            The input data matrix (n_samples, n_features). Torch operations
+            follow its device. Neighbour selection is discrete. Gradients
+            flow through distances on the selected graph.
         **kwargs : dict, optional
             Additional configuration parameters:
             - n_function_basis (int, default=50): Number of coefficient functions.
             - n_coefficients (int, optional): Number of coefficients.
             - immersion_coords (np.ndarray, optional): Explicit coordinates if different from data.
             - knn_kernel (int, default=32): Number of neighbours for graph construction.
+            - knn_block_size (int, optional): Query rows per torch distance block.
+              The default targets at most 64 MiB for the distance table.
+            - function_basis (array, optional): Supply an (n, m) trial matrix
+              to bypass the eigenproblem. Recommended for large training runs.
             - c (float, default=0.0): Parameter for Markov chain construction.
             - bandwidth_variability (float, default=-0.5): Parameter for bandwidth variability.
             - knn_bandwidth (int, default=8): Number of neighbours for bandwidth estimation.
@@ -303,8 +333,11 @@ class DiffusionGeometry:
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
+        if is_torch(data_matrix) and not data_matrix.is_floating_point():
+            raise TypeError("Point clouds require real floating-point tensors.")
         nbr_distances, nbr_indices = knn_graph(
-            data_matrix=data_matrix, knn_kernel=kwargs.get("knn_kernel", 32)
+            data_matrix=data_matrix, knn_kernel=kwargs.get("knn_kernel", 32),
+            block_size=kwargs.get("knn_block_size"),
         )
         kwargs["data_matrix"] = data_matrix
 
@@ -323,7 +356,7 @@ class DiffusionGeometry:
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct from a scipy.sparse matrix representing a graph.
+        Construct from a SciPy sparse matrix or a torch sparse tensor.
 
         This method acts as a bridge for graph libraries that output
         scipy.sparse matrices (like MAGIC or graphtools).
@@ -338,6 +371,9 @@ class DiffusionGeometry:
             As in from_graph_kernel. By default each vertex has mass 1/n.
             With measure="kernel", masses are proportional to column sums.
         """
+        if is_torch(sparse_matrix):
+            coo = sparse_matrix.to_sparse_coo().coalesce()
+            return cls.from_graph_kernel(coo.indices().flip(0), coo.values(), immersion_coords, **kwargs)
         coo = sparse_matrix.tocoo()
         # Sparse kernels are typically stored as K[i, j] where i is the point
         # at which local expectations are evaluated and j is the neighbour.
@@ -377,6 +413,7 @@ class DiffusionGeometry:
             Additional configuration parameters:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
+            - block_bytes (int or None): Temporary outer product budget (default 1 MiB).
             - measure: "uniform" (default), "kernel" for normalised column
               sums of P, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
@@ -391,31 +428,42 @@ class DiffusionGeometry:
         use_mean_centres = kwargs.get("use_mean_centres", False)
 
         n = immersion_coords.shape[0]
+        if is_torch(immersion_coords) or is_torch(kernel):
+            like = immersion_coords if is_torch(immersion_coords) else kernel
+            if not like.is_floating_point():
+                like = kernel if is_torch(kernel) and kernel.is_floating_point() else like.float()
+            kernel = asarray(kernel, like)
+            immersion_coords = asarray(immersion_coords, like)
+            edge_index = indices(edge_index, like)
+            if bandwidths is not None:
+                bandwidths = asarray(bandwidths, like)
+            if function_basis is not None:
+                function_basis = asarray(function_basis, like)
         if isinstance(measure, str) and measure == "kernel":
             # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
-            column_sums = np.bincount(edge_index[0], weights=kernel, minlength=n)
+            if is_torch(kernel):
+                column_sums = kernel.new_zeros(n).index_add(0, edge_index[0], kernel)
+            else:
+                column_sums = np.bincount(edge_index[0], weights=kernel, minlength=n)
             total = column_sums.sum()
             if total <= 0:
                 raise ValueError("The kernel measure requires positive total mass.")
             measure = column_sums / total
-        measure = integration_weights(n, measure)
+        measure = integration_weights(n, measure, like=kernel)
         if function_basis is None:
-            function_basis = np.eye(n)
+            function_basis = eye(n, kernel) if is_torch(kernel) else np.eye(n)
 
-        def cdc(f: np.ndarray, h: np.ndarray) -> np.ndarray:
-            return carre_du_champ_graph(
-                f,
-                h,
-                kernel,
-                edge_index,
-                bandwidths=bandwidths,
-                use_mean_centres=use_mean_centres,
-            )
+        cdc = partial(
+            carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,
+            bandwidths=bandwidths, use_mean_centres=use_mean_centres,
+            block_bytes=kwargs.get("block_bytes", 1024**2),
+        )
 
         triple = ImmersedMarkovTriple(
             function_basis=function_basis,
             measure=measure,
             carre_du_champ=cdc,
+            energy=_energy_form(kernel, edge_index, bandwidths, use_mean_centres),
             immersion_coords=immersion_coords,
         )
 
@@ -453,19 +501,20 @@ class DiffusionGeometry:
         """
         immersion_coords = kwargs.pop("immersion_coords", None)
 
-        edge_index = np.asarray(edge_index)
-
-        # Determine n and immersion_coords if necessary
-        if immersion_coords is not None:
-            n = immersion_coords.shape[0]
-        else:
+        like = immersion_coords if is_torch(immersion_coords) else edge_index
+        edge_index = indices(edge_index, like)
+        xp = namespace(edge_index)
+        if immersion_coords is None:
             n = int(edge_index.max()) + 1
-            immersion_coords = np.eye(n)
+            options = {"device": edge_index.device} if is_torch(edge_index) else {}
+            immersion_coords = xp.eye(n, **options)
 
         # Each of the dᵢ entries with centre i carries probability 1/dᵢ.
         centres = edge_index[1]
-        degrees = np.bincount(centres, minlength=n)
-        edge_weights = 1.0 / degrees[centres]
+        degrees = xp.bincount(centres, minlength=len(immersion_coords))
+        if is_torch(immersion_coords) and not immersion_coords.is_floating_point():
+            immersion_coords = immersion_coords.float()
+        edge_weights = 1.0 / asarray(degrees[centres], immersion_coords)
 
         measure = kwargs.get("measure")
         if isinstance(measure, str):
@@ -495,7 +544,7 @@ class DiffusionGeometry:
         """Space of vector fields."""
         return tensors.VectorFieldSpace(self)
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def form_space(
         self, degree: int
     ) -> Union[tensors.FunctionSpace, tensors.FormSpace]:
@@ -558,8 +607,7 @@ class DiffusionGeometry:
             The pointwise norm ‖a‖ evaluated at each data point.
             Shape: [..., n]
         """
-        pointwise_norm_squared = np.maximum(self.g(a, a), 0.0)
-        return np.sqrt(pointwise_norm_squared)
+        return sqrt_nonnegative(self.g(a, a))
 
     def inner(
         self, a: "tensors.Tensor", b: "tensors.Tensor"
@@ -584,7 +632,7 @@ class DiffusionGeometry:
             a.batch_shape, b.batch_shape
         ), f"Batch shapes {a.batch_shape} vs {b.batch_shape} are not compatible"
         result = contract("AB,...A,...B->...", a.space.gram, a.coeffs, b.coeffs)
-        if result.ndim == 0:
+        if result.ndim == 0 and not is_torch(result):
             return float(result)
         return result
 
@@ -604,8 +652,7 @@ class DiffusionGeometry:
         norm : float or np.ndarray
             The global L² norm ‖a‖.
         """
-        norm_squared = np.maximum(self.inner(a, a), 0.0)
-        return np.sqrt(norm_squared)
+        return sqrt_nonnegative(self.inner(a, a))
 
     # -------------------------------------------------------------------------
     # First-order derivatives: d, grad, codifferential, div
@@ -633,7 +680,7 @@ class DiffusionGeometry:
             weak_matrix=weak_matrix,
         )
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def d(self, k: int) -> operators.LinearOperator:
         """
         Exterior derivative mapping k-forms to (k+1)-forms.
@@ -664,7 +711,7 @@ class DiffusionGeometry:
             weak_matrix=weak_matrix,
         )
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def codifferential(self, k: int) -> operators.LinearOperator:
         """
         Codifferential mapping k-forms to (k-1)-forms.
@@ -689,7 +736,7 @@ class DiffusionGeometry:
     # Laplacians
     # -------------------------------------------------------------------------
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def up_laplacian(self, k: int) -> operators.LinearOperator:
         """
         Up-Laplacian mapping k-forms to k-forms.
@@ -702,7 +749,10 @@ class DiffusionGeometry:
             return operators.zero(space)
         if k == 0:
             # Scalar energy needs only Γ(φᵢ, φⱼ), independent of the immersion.
-            weak_matrix = contract("p,pij->ij", self.measure, self.cache.gamma_functions)
+            if self.triple.energy is None:
+                weak_matrix = contract("p,pij->ij", self.measure, self.cache.gamma_functions)
+            else:
+                weak_matrix = self.triple.energy(self.function_basis, self.measure)
             return operators.LinearOperator(
                 domain=space,
                 codomain=space,
@@ -725,7 +775,7 @@ class DiffusionGeometry:
             weak_matrix=weak_matrix,
         )
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def down_laplacian(self, k: int) -> operators.LinearOperator:
         """
         Down-Laplacian mapping k-forms to k-forms.
@@ -737,7 +787,7 @@ class DiffusionGeometry:
             return operators.zero(self.function_space)
         return self.d(k - 1) @ self.codifferential(k)
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def laplacian(self, k: int) -> operators.LinearOperator:
         """
         Hodge Laplacian mapping k-forms to k-forms.
@@ -880,7 +930,8 @@ class DiffusionGeometry:
                 )
         R_XYXY = self.riemann_curvature(X, Y, X, Y)
         denominator = self.g(X, X) * self.g(Y, Y) - self.g(X, Y) ** 2
-        denominator = np.where(denominator == 0, np.finfo(float).eps, denominator)
+        xp = namespace(denominator)
+        denominator = xp.where(denominator == 0, xp.finfo(denominator.dtype).eps, denominator)
         return R_XYXY / denominator
 
     # -------------------------------------------------------------------------
@@ -923,7 +974,7 @@ class DiffusionGeometry:
         X : VectorField
             VectorField object with diffusion basis coefficients.
         """
-        X_data = np.asarray(X_data)
+        X_data = asarray(X_data, self.function_basis)
         if X_data.ndim < 2 or X_data.shape[-2:] != (self.n, self.dim):
             raise ValueError(
                 "Vector field data must have trailing shape "
@@ -957,17 +1008,17 @@ class DiffusionGeometry:
         if degree == 0:
             return self.function(form_data)
 
-        form_data = np.asarray(form_data)
+        form_data = asarray(form_data, self.function_basis)
         return tensors.Form.from_pointwise_basis(form_data, self, degree)
 
     def tensor02(self, tensor_data):
         """Create a Tensor02 object from data basis values."""
 
-        tensor_data = np.asarray(tensor_data)
+        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02.from_pointwise_basis(tensor_data, self)
 
     def tensor02sym(self, tensor_data):
         """Create a symmetric (0,2)-tensor object from data basis values."""
 
-        tensor_data = np.asarray(tensor_data)
+        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02Sym.from_pointwise_basis(tensor_data, self)

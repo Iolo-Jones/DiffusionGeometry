@@ -77,3 +77,16 @@ On the existing walk, replacing the per-row loop with grouped sums took
 all rows from 42 to 30 ms for 16 features and 34 to 0.45 ms for scalars.
 For ten rows with 16 features, setup cost increased time from 0.11 to
 0.18 ms. These timings describe one machine.
+
+## Computing a training loss on torch
+
+Run `python -m benchmarks.torch_geometry`. With 4,096 samples, 16 neighbours
+and 32 float32 trials, forming the local pairings and then integrating took
+44.6 ms. Computing Dᵀ diag(w) D directly took 18.0 ms. Each time includes
+the gradient of the trace with respect to the trials. The script compares
+both matrices and gradients. Querying neighbours in blocks of 256, 1,024
+and 4,096 took 64.5, 64.8 and 82.5 ms respectively.
+
+These are medians of seven runs after warmup on one AMD EPYC 9V74 CPU
+thread with PyTorch 2.15.0. CUDA timing synchronises around each call.
+See the [training example](../TORCH.md) for the memory costs.

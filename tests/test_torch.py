@@ -1,0 +1,232 @@
+"""Numerical agreement, differentiability and lifetime of device tensors."""
+
+import gc
+import weakref
+
+import numpy as np
+import pytest
+
+from diffusion_geometry import DiffusionGeometry as DG
+from diffusion_geometry import Function, IndexMap
+
+torch = pytest.importorskip("torch")
+
+
+@pytest.fixture(params=["cpu", "cuda"])
+def device(request):
+    if request.param == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    return torch.device(request.param, 0) if request.param == "cuda" else torch.device("cpu")
+
+
+@pytest.mark.parametrize("width", [0.9, None])
+@pytest.mark.parametrize("smoothing", ["none", "diffusion", "bandlimit"])
+def test_point_cloud_matches_numpy(device, width, smoothing):
+    rng = np.random.default_rng(42)
+    x = rng.normal(size=(24, 3))
+    u = rng.normal(size=(24, 4))
+    options = dict(
+        knn_kernel=9,
+        fixed_bandwidth=width,
+        n_coefficients=2,
+        regularisation_method=smoothing,
+        measure="kernel",
+    )
+    ref = DG.from_point_cloud(x, function_basis=u, **options)
+    points = torch.tensor(x, device=device, requires_grad=True)
+    dg = DG.from_point_cloud(
+        points, function_basis=torch.tensor(u, device=device), knn_block_size=5, **options
+    )
+
+    def quantities(g):
+        f = g.function(g.immersion_coords.T)
+        yield g.measure
+        yield g.immersion_coords
+        yield g.laplacian(0).weak
+        yield g.laplacian(0).spectrum(eigvals_only=True)
+        yield g.grad(f).coeffs
+        yield g.d(1).weak
+        yield g.hessian.weak
+        yield g.form_space(2).gram
+        yield g.tensor02sym_space.gram
+        yield g.laplacian(1).weak
+        yield g.inner(f, f)
+        yield g.laplacian(0).heat_flow(0.3)(f).coeffs
+        yield g.laplacian(0).shifted_resolvent(shift=0.1)(f).coeffs
+
+    for expected, result in zip(quantities(ref), quantities(dg)):
+        assert result.device == device and result.dtype == points.dtype
+        np.testing.assert_allclose(result.detach().cpu(), expected, atol=1e-8, rtol=1e-6)
+    loss = dg.norm(dg.grad(dg.function(points[:, 0]))) + dg.hessian.weak.square().sum()
+    loss.backward()
+    assert points.grad.isfinite().all() and points.grad.norm() > 0
+
+
+def test_training_objective_gradcheck(device):
+    x = torch.tensor(
+        [[0.1], [0.25], [0.6], [1.0]], device=device, dtype=torch.double, requires_grad=True
+    )
+    width = x.new_tensor(0.45, requires_grad=True)
+
+    def energy(x, width):
+        basis = torch.cat((torch.ones_like(x), x), dim=1)
+        dg = DG.from_point_cloud(x, fixed_bandwidth=width, function_basis=basis, knn_kernel=3)
+        f = Function.from_pointwise_basis(x[:, 0].sin(), dg, method="tikhonov", alpha=0.01)
+        return dg.inner(f, dg.laplacian(0)(f))
+
+    assert torch.autograd.gradcheck(energy, (x, width))
+
+
+@pytest.mark.parametrize("train", [True, False])
+def test_automatic_basis(device, train):
+    torch.manual_seed(4)
+    x = torch.rand(32, 2, device=device, dtype=torch.double, requires_grad=train)
+    dg = DG.from_point_cloud(
+        x, knn_kernel=12, n_function_basis=4, fixed_bandwidth=0.4, measure="kernel"
+    )
+    torch.testing.assert_close(dg.function_space.gram, torch.eye(4, device=device, dtype=x.dtype))
+    torch.testing.assert_close(
+        dg.function_basis[:, 0], torch.ones_like(x[:, 0]), atol=1e-5, rtol=1e-5
+    )
+    if train:
+        loss = dg.laplacian(0).weak.trace()
+        loss.backward()
+        assert x.grad.isfinite().all()
+
+
+def test_graph_and_maps(device):
+    edges = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]], device=device)
+    x = torch.arange(3.0, device=device)[:, None].requires_grad_()
+    dg = DG.from_edges(edges, immersion_coords=x, measure="degree", block_bytes=4)
+    lap = dg.laplacian(0)
+    torch.testing.assert_close(lap.spectrum(eigvals_only=True), x.new_tensor([0.0, 1.0, 2.0]))
+    flip = IndexMap(dg, dg, [2, 1, 0])
+    torch.testing.assert_close(flip.fibre_average(x), x.flip(0))
+    torch.testing.assert_close(flip.function_pullback()(dg.function(x.T)).coeffs, x.T.flip(1))
+    v = dg.vector_field(torch.ones_like(x))
+    torch.testing.assert_close(flip.differential(v), -torch.ones_like(x) / 2)
+    torch.testing.assert_close(flip.form_pullback().matrix, -torch.eye(3, device=device).flip(0))
+    dg.norm(dg.grad(dg.function(x[:, 0]))).backward()
+    assert x.grad.isfinite().all()
+
+
+def test_sparse_input_and_kernel_gradients(device):
+    p = torch.tensor([[0.1, 0.9], [0.6, 0.4]], device=device, requires_grad=True)
+    x = torch.eye(2, device=device)
+    dg = DG.from_sparse_matrix(p.to_sparse(), x, use_mean_centres=True, measure="kernel")
+    local = dg.cache.gamma_functions
+    expected = torch.einsum("i,ijk->jk", dg.measure, local)
+    torch.testing.assert_close(dg.laplacian(0).weak, expected)
+    expected.trace().backward()
+    assert p.grad.isfinite().all() and p.grad.norm() > 0
+
+
+def test_geometry_cache_is_collectable():
+    dg = DG.from_edges(torch.tensor([[0, 1], [1, 0]]))
+    dg.laplacian(1)
+    reference = weakref.ref(dg)
+    del dg
+    gc.collect()
+    assert reference() is None
+
+
+def test_sparse_walk_locality(device):
+    from scipy import sparse
+
+    from diffusion_geometry import SparseWalk
+
+    weights = torch.tensor(
+        [[0.0, 1.0, 2.0], [1.0, 0.0, 1.0], [0.0, 0.0, 0.0]],
+        device=device,
+        dtype=torch.double,
+        requires_grad=True,
+    )
+    rho = [1.0, 2.0, 0.7]
+    walk = SparseWalk(weights.to_sparse(), adjacency=True, bandwidths=rho)
+    ref = SparseWalk(sparse.csr_matrix(weights.detach().cpu()), adjacency=True, bandwidths=rho)
+    f = weights.new_tensor([1.0, 4.0, 7.0], requires_grad=True)
+    h = weights.new_tensor([3.0, 1.0, 5.0])
+    for rows in (None, [1, 0, 1], [2]):
+        for method, args in (("generator", [f]), ("gamma", [f, h]), ("gamma2", [f, h])):
+            result = getattr(walk, method)(*args, rows=rows)
+            expected = getattr(ref, method)(*[v.detach().cpu().numpy() for v in args], rows=rows)
+            np.testing.assert_allclose(result.detach().cpu(), expected, atol=1e-12)
+    walk.gamma2(f).sum().backward()
+    assert f.grad.isfinite().all() and weights.grad.isfinite().all()
+
+
+def test_directed_complex(device):
+    from scipy import sparse
+
+    from diffusion_geometry import GraphComplex
+
+    a = torch.tensor(
+        [[0.0, 1.0, 2.0, 3.0], [1.0, 0.0, 4.0, 0.0], [2.0, 4.0, 0.0, 5.0], [3.0, 0.0, 5.0, 0.0]],
+        device=device,
+        dtype=torch.double,
+    )
+    ref = GraphComplex.from_adjacency(sparse.csr_matrix(a.cpu()))
+    graph = GraphComplex.from_adjacency(a.to_sparse())
+    for k in (0, 1, 2):
+        np.testing.assert_allclose(graph.weights[k].cpu(), ref.weights[k])
+        np.testing.assert_allclose(
+            graph.laplacian(k).to_dense().cpu(), ref.laplacian(k).toarray(), atol=1e-12
+        )
+    for mapping in ([2, 1, 0, 3], [0, 0, 0, 1]):
+        for result, expected in zip(
+            graph.pullback_matrices(graph, mapping), ref.pullback_matrices(ref, mapping)
+        ):
+            np.testing.assert_array_equal(result.to_dense().cpu(), expected.toarray())
+
+
+def test_curvature_and_higher_forms(device):
+    torch.manual_seed(31)
+    x = torch.randn(28, 3, device=device, dtype=torch.double, requires_grad=True)
+    basis = torch.randn(28, 5, device=device, dtype=x.dtype)
+    dg = DG.from_point_cloud(
+        x, knn_kernel=12, n_coefficients=2, fixed_bandwidth=1.0, function_basis=basis
+    )
+    v, w = [dg.grad(dg.function(x[:, k])) for k in (0, 1)]
+    curvature = dg.sectional_curvature(v, w)
+    two_form = dg.d(1)(v.flat())
+    loss = curvature.square().mean() + two_form.to_ambient().square().mean()
+    loss.backward()
+    assert x.grad.isfinite().all() and x.grad.norm() > 0
+
+
+def test_repeated_training_steps(device):
+    x = torch.tensor([[0.0], [0.25], [0.7], [1.0]], device=device, requires_grad=True)
+    optimizer = torch.optim.SGD([x], lr=0.001)
+    for _ in range(3):
+        optimizer.zero_grad()
+        basis = torch.cat((torch.ones_like(x), x), dim=1)
+        dg = DG.from_point_cloud(x, fixed_bandwidth=0.4, function_basis=basis)
+        f = dg.function(x[:, 0])
+        loss = dg.inner(f, dg.laplacian(0)(f))
+        loss.backward()
+        assert x.grad.isfinite().all()
+        optimizer.step()
+
+
+def test_neighbour_search_with_large_common_offset(device):
+    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+
+    torch.manual_seed(42)
+    points = 1000 + torch.rand(256, 3, device=device)
+    distances, neighbours = knn_graph(points, 8, block_size=51)
+    torch.testing.assert_close(neighbours[:, 0], torch.arange(len(points), device=device))
+    reference = torch.cdist(points, points, compute_mode="donot_use_mm_for_euclid_dist")
+    torch.testing.assert_close(distances, reference.topk(8, largest=False).values)
+
+
+def test_graph_energy_with_multiple_edge_blocks(device):
+    edges = torch.tensor([[0, 1, 2, 0, 2, 1], [1, 0, 0, 2, 1, 2]], device=device)
+    p = torch.tensor([0.4, 0.3, 0.7, 0.8, 0.6, 0.2], device=device, requires_grad=True)
+    x = torch.randn(3, 2, device=device, requires_grad=True)
+    dg = DG.from_graph_kernel(edges, p, x, function_basis=x, block_bytes=16, use_mean_centres=True)
+    direct = dg.laplacian(0).weak
+    local = torch.einsum("i,ijk->jk", dg.measure, dg.cache.gamma_functions)
+    torch.testing.assert_close(local, direct)
+    torch.testing.assert_close(
+        torch.autograd.grad(local.sum(), (x, p)), torch.autograd.grad(direct.sum(), (x, p))
+    )

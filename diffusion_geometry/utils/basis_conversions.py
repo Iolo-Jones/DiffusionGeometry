@@ -8,12 +8,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
-from diffusion_geometry.utils.gram import solve_gram
+
+from diffusion_geometry._array import asarray
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
 )
-
+from diffusion_geometry.utils.gram import solve_gram
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -52,7 +53,7 @@ def _from_pointwise_basis(
     if basis_count is None:
         basis_count = space.dim // components
 
-    data = np.asarray(data)
+    data = asarray(data, space.dg.function_basis)
     if data.shape[-2:] != (space.dg.n, components):
         raise ValueError(
             f"Data must have trailing shape ({space.dg.n}, {components}), got {data.shape}"

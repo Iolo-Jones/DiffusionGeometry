@@ -1,10 +1,13 @@
-from opt_einsum import contract
 # from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
 import numpy as np
-from numpy.linalg import det
+from opt_einsum import contract
 from scipy import sparse
 
-from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices, get_wedge_basis_indices
+from diffusion_geometry._array import indices, is_torch, namespace
+from diffusion_geometry.utils.basis_utils import (
+    get_symmetric_basis_indices,
+    get_wedge_basis_indices,
+)
 
 
 def carre_du_champ_knn(
@@ -46,6 +49,20 @@ def carre_du_champ_knn(
         carré du champ (covariance) field.
         Shape: [n, f_shape, h_shape]
     """
+    if is_torch(diffusion_kernel):
+        def increments(values):
+            values = values.reshape(len(values), -1)
+            neighbours = values[nbr_indices]
+            centre = diffusion_kernel[:, None, :] @ neighbours if use_mean_centres else values[:, None]
+            return neighbours - centre
+
+        df = increments(f)
+        dh = df if f is h else increments(h)
+        # One matrix product per point, with no neighbour × F × H array.
+        covariance = df.transpose(1, 2) @ (diffusion_kernel[..., None] * dh)
+        covariance = covariance / (2 if bandwidths is None else 2 * bandwidths[:, None, None])
+        return covariance.reshape((len(f),) + f.shape[1:] + h.shape[1:])
+
     # Note: this implementation uses the 'expectation of differences' implementation
     # rather than computing E(fh) - E(f)E(h). This avoids catastrophic cancellation.
     # If f_shape, h_shape < k the expanded version is marginally better in compute time
@@ -127,6 +144,12 @@ def carre_du_champ_graph(
         Pairing of every component of f with every component of h.
     """
     neighbours, vertices = edge_index
+    if is_torch(diffusion_kernel):
+        from .torch_ops import edge_pairing
+
+        rows = namespace(f).arange(len(f), device=f.device)
+        return edge_pairing(f, h, diffusion_kernel, vertices, neighbours, rows,
+                            bandwidths, use_mean_centres, block_bytes)
     n = len(f)
     dtype = np.result_type(f.dtype, h.dtype, np.asarray(diffusion_kernel).dtype, np.float32)
     # Group steps by starting vertex, summing probabilities of parallel edges.
@@ -200,6 +223,8 @@ def gamma_compound(gamma_coords, k):
 
     # The empty determinant is one. Each 1 × 1 minor is its only entry.
     if k == 0:
+        if is_torch(gamma_coords):
+            return gamma_coords.new_empty(n, 1, 1, 0, 0), gamma_coords.new_ones(n, 1, 1)
         submatrices = np.empty((n, 1, 1, 0, 0), dtype=gamma_coords.dtype)
         return submatrices, np.ones((n, 1, 1), dtype=gamma_coords.dtype)
     if k == 1:
@@ -207,14 +232,14 @@ def gamma_compound(gamma_coords, k):
 
     # In top degree a square pairing has just one minor, the whole matrix.
     if k == d == e:
-        return gamma_coords[:, None, None], det(gamma_coords)[:, None, None]
+        return gamma_coords[:, None, None], namespace(gamma_coords).linalg.det(gamma_coords)[:, None, None]
 
     # Choose the row and column tuples independently. Keep the two
     # k-indices last so det sees a batch of square matrices.
-    rows = get_wedge_basis_indices(d, k)
-    columns = get_wedge_basis_indices(e, k)
+    rows = indices(get_wedge_basis_indices(d, k), gamma_coords)
+    columns = indices(get_wedge_basis_indices(e, k), gamma_coords)
     submatrices = gamma_coords[:, rows[:, None, :, None], columns[None, :, None, :]]
-    return submatrices, det(submatrices)
+    return submatrices, namespace(gamma_coords).linalg.det(submatrices)
 
 
 def gamma_02(gamma_coords):
@@ -259,8 +284,8 @@ def gamma_02_sym(gamma_coords):
         Shape: [n, d*(d+1)/2, e*(e+1)/2]
     """
     _, d, e = gamma_coords.shape
-    i, j = get_symmetric_basis_indices(d).T
-    a, b = get_symmetric_basis_indices(e).T
+    i, j = indices(get_symmetric_basis_indices(d), gamma_coords).T
+    a, b = indices(get_symmetric_basis_indices(e), gamma_coords).T
 
     def pairing(rows, columns):
         return gamma_coords[:, rows[:, None], columns]
@@ -270,5 +295,5 @@ def gamma_02_sym(gamma_coords):
 
     # Each off-diagonal coefficient represents both orders in the full
     # tensor. Counting both frames gives multiplicities 1, 2 or 4.
-    multiplicity = np.where(i == j, 1, 2)[:, None] * np.where(a == b, 1, 2)
+    multiplicity = (1 + (i != j))[:, None] * (1 + (a != b))
     return products * (multiplicity / 2)

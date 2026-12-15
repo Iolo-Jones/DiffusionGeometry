@@ -1,11 +1,12 @@
 from functools import cached_property
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
-from .linear import LinearOperator
 from opt_einsum import contract
+
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
+from .linear import LinearOperator
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -185,7 +186,7 @@ class BilinearOperator:
         """
 
         if self._weak is not None:
-            weak = np.swapaxes(self._weak, -1, -2)
+            weak = self._weak.swapaxes(-1, -2)
             return BilinearOperator(
                 domain_a=self.domain_b,
                 domain_b=self.domain_a,
@@ -194,7 +195,7 @@ class BilinearOperator:
             )
 
         if self._strong is not None:
-            strong = np.swapaxes(self._strong, -1, -2)
+            strong = self._strong.swapaxes(-1, -2)
             return BilinearOperator(
                 domain_a=self.domain_b,
                 domain_b=self.domain_a,
