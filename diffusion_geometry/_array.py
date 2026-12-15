@@ -3,6 +3,7 @@
 import sys
 
 import numpy as np
+from scipy import sparse
 
 
 def is_torch(x):
@@ -70,3 +71,62 @@ def index_sum(values, index, n):
     out = np.zeros((n,) + values.shape[1:], dtype=values.dtype)
     np.add.at(out, index, values)
     return out
+
+
+def arange(n, like):
+    """0, 1, …, n − 1 as indices on the device of like."""
+    if is_torch(like):
+        return namespace(like).arange(n, device=like.device)
+    return np.arange(n)
+
+
+def ones(n, like):
+    """n ones with the dtype and device of like."""
+    if is_torch(like):
+        return like.new_ones(n)
+    return np.ones(n, dtype=like.dtype)
+
+
+def repeat(x, counts):
+    """Repeat each row x[i] counts[i] times (or counts times if an int)."""
+    if is_torch(x):
+        return x.repeat_interleave(counts, dim=0)
+    return np.repeat(x, counts, axis=0)
+
+
+def sort_rows(x):
+    """Sort each row of a matrix."""
+    return x.sort(1).values if is_torch(x) else np.sort(x, axis=1)
+
+
+def sparse_matrix(rows, cols, values, shape):
+    """Sparse matrix with entries values[e] at (rows[e], cols[e]), summing repeats.
+
+    Returns SciPy CSR for NumPy input and a coalesced torch COO tensor otherwise.
+    """
+    if is_torch(values):
+        stacked = namespace(values).stack((rows, cols))
+        matrix = namespace(values).sparse_coo_tensor(stacked, values, shape, check_invariants=False)
+        return matrix.coalesce()
+    return sparse.csr_matrix((values, (rows, cols)), shape=shape)
+
+
+def sparse_entries(matrix):
+    """Rows, columns and values of a sparse matrix, sorted by row then column."""
+    if is_torch(matrix):
+        matrix = matrix.to_sparse_coo().coalesce()
+        rows, cols = matrix.indices()
+        return rows, cols, matrix.values()
+    matrix = sparse.csr_matrix(matrix)
+    matrix.sum_duplicates()
+    coo = matrix.tocoo()
+    return coo.row.astype(np.intp), coo.col.astype(np.intp), coo.data
+
+
+def find_sorted(keys, query):
+    """Positions of query in the sorted array keys, or None if any is missing."""
+    if not len(keys):
+        return None if len(query) else query
+    position = namespace(keys).searchsorted(keys, query)
+    found = keys[position.clip(0, len(keys) - 1)] == query
+    return position if found.all() else None

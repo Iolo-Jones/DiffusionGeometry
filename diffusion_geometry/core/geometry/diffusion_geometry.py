@@ -10,6 +10,7 @@ from diffusion_geometry import operators, tensors
 from diffusion_geometry._array import (
     asarray,
     eye,
+    index_sum,
     indices,
     is_torch,
     namespace,
@@ -438,17 +439,14 @@ class DiffusionGeometry:
                 function_basis = asarray(function_basis, like)
         if isinstance(measure, str) and measure == "kernel":
             # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
-            if is_torch(kernel):
-                column_sums = kernel.new_zeros(n).index_add(0, edge_index[0], kernel)
-            else:
-                column_sums = np.bincount(edge_index[0], weights=kernel, minlength=n)
+            column_sums = index_sum(kernel, edge_index[0], n)
             total = column_sums.sum()
             if total <= 0:
                 raise ValueError("The kernel measure requires positive total mass.")
             measure = column_sums / total
         measure = integration_weights(n, measure, like=kernel)
         if function_basis is None:
-            function_basis = eye(n, kernel) if is_torch(kernel) else np.eye(n)
+            function_basis = eye(n, kernel)
 
         cdc = partial(
             carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,
@@ -500,18 +498,17 @@ class DiffusionGeometry:
 
         like = immersion_coords if is_torch(immersion_coords) else edge_index
         edge_index = indices(edge_index, like)
-        xp = namespace(edge_index)
         if immersion_coords is None:
             n = int(edge_index.max()) + 1
-            options = {"device": edge_index.device} if is_torch(edge_index) else {}
-            immersion_coords = xp.eye(n, **options)
+        else:
+            n = len(immersion_coords)
 
         # Each of the dᵢ entries with centre i carries probability 1/dᵢ.
         centres = edge_index[1]
-        degrees = xp.bincount(centres, minlength=len(immersion_coords))
-        if is_torch(immersion_coords) and not immersion_coords.is_floating_point():
-            immersion_coords = immersion_coords.float()
-        edge_weights = 1.0 / asarray(degrees[centres], immersion_coords)
+        degrees = namespace(edge_index).bincount(centres, minlength=n)
+        edge_weights = 1.0 / degrees[centres]
+        if immersion_coords is None:
+            immersion_coords = eye(n, edge_weights)
 
         measure = kwargs.get("measure")
         if isinstance(measure, str):

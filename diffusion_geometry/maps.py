@@ -4,9 +4,16 @@ from functools import cached_property
 
 import numpy as np
 from opt_einsum import contract
-from scipy import sparse
 
-from diffusion_geometry._array import asarray, index_sum, is_torch, namespace
+from diffusion_geometry._array import (
+    asarray,
+    find_sorted,
+    index_sum,
+    is_torch,
+    namespace,
+    sparse_entries,
+    sparse_matrix,
+)
 
 from .core import DiffusionGeometry
 from .core.diffusion.carre_du_champ import gamma_02, gamma_02_sym, gamma_compound
@@ -271,35 +278,18 @@ class IndexMap:
 
         # At x add the rates of all steps arriving at the same target y.
         # A single indicator function at y attains the corresponding ratio.
-        if is_torch(source):
-            from .core.diffusion.torch_sparse import coo
-
-            i, j = source.indices()
-            n = self.target.n
-            rates = coo(i, self.indices[j], source.values(), (self.source.n, n))
-            i, j = rates.indices()
-            keep = self.indices[i] != j
-            if not keep.any():
-                return 0.
-            keys = target.indices()[0] * n + target.indices()[1]
-            query = (self.indices[i] * n + j)[keep]
-            where = namespace(keys).searchsorted(keys, query)
-            if (where == len(keys)).any() or (keys[where] != query).any():
-                return np.inf
-            return (rates.values()[keep] / target.values()[where]).max().sqrt()
-        source = source.tocoo()
-        rates = sparse.csr_matrix(
-            (source.data, (source.row, self.indices[source.col])),
-            shape=(self.source.n, self.target.n),
-        ).tocoo()
-        starts = self.indices[rates.row]
-        keep = starts != rates.col
-        if not keep.any():
+        n = self.target.n
+        i, j, rates = sparse_entries(source)
+        moved_rates = sparse_matrix(i, self.indices[j], rates, (self.source.n, n))
+        i, y, rates = sparse_entries(moved_rates)
+        moved = self.indices[i] != y
+        if not moved.any():
             return 0.0
-        reference = np.asarray(target[starts[keep], rates.col[keep]]).ravel()
-        if np.any(reference == 0):
+        a, b, target_rates = sparse_entries(target)
+        where = find_sorted(a * n + b, (self.indices[i] * n + y)[moved])
+        if where is None:
             return np.inf
-        return float(np.sqrt(np.max(rates.data[keep] / reference)))
+        return (rates[moved] / target_rates[where]).max() ** 0.5
 
 
 def _projected_pullback(source_space, target_space, load):

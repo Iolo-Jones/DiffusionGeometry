@@ -262,7 +262,7 @@ def test_grouped_edge_pairing_matches_outer_products(device, mean):
 
 
 def test_triangle_order_on_a_hub_graph(device):
-    from diffusion_geometry._torch_graph import triangles
+    from diffusion_geometry.graph_complex import _triangles as triangles
 
     n = 10001
     hub = n // 2
