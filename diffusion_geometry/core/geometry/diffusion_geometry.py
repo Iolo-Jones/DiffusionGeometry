@@ -12,11 +12,12 @@ from diffusion_geometry.core import (
     knn_graph,
     markov_chain,
     ImmersedMarkovTriple,
-    regularise_bandlimit,
     regularise_diffusion,
     SymmetricKernelConstructor,
 )
 
+from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
+from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
 from diffusion_geometry import operators, tensors
 
 from diffusion_geometry.utils.batch_utils import compatible_batches
@@ -34,6 +35,11 @@ class DiffusionGeometry:
     eigenvalues), the Dirichlet energy E(φ_i) increases with i. Restricting to
     the first n_coefficients allows for a low-rank approximation of the
     geometric structures.
+
+    The Markov kernel decides how the random walk moves, which defines the
+    carré du champ Γ. The measure μ decides how much each point counts in an
+    integral, such as the energy ∫ Γ(f, f) dμ = ∑_p μ_p Γ(f, f)(p). Every
+    constructor uses the uniform measure μ_p = 1/n by default.
     """
 
     def __init__(
@@ -100,6 +106,7 @@ class DiffusionGeometry:
 
     @property
     def measure(self):
+        """Mass μᵢ of each sample point, in the same order as the data."""
         return self.triple.measure
 
     @property
@@ -137,7 +144,8 @@ class DiffusionGeometry:
             - regularisation_method (str, default="diffusion"): Method for regularisation
               ('diffusion', 'bandlimit', or 'none').
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "kernel" for normalised degrees
+              of (P + Pᵀ)/2, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering for CDC.
         """
@@ -165,11 +173,10 @@ class DiffusionGeometry:
             n_function_basis, function_basis
         )
 
-        # Define regularisation
+        # Kernel eigenfunctions need not be orthonormal for the chosen μ.
+        # Build the weighted projection once for all bandlimited signals.
         if regularisation_method == "bandlimit":
-            regularise = partial(
-                regularise_bandlimit, u=function_basis, measure=measure
-            )
+            regularise = bandlimit_projection(function_basis, measure)
         elif regularisation_method == "diffusion":
             regularise = partial(
                 regularise_diffusion, kernel=kernel, nbr_indices=nbr_indices
@@ -239,7 +246,8 @@ class DiffusionGeometry:
             - knn_bandwidth (int, default=8): Number of neighbours for bandwidth estimation.
             - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "kernel" for normalised degrees
+              of (P + Pᵀ)/2, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
@@ -287,7 +295,8 @@ class DiffusionGeometry:
             - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
             - regularisation_method (str, default='diffusion'): Regularisation method.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "kernel" for normalised degrees
+              of (P + Pᵀ)/2, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
         """
@@ -323,7 +332,8 @@ class DiffusionGeometry:
         immersion_coords : np.ndarray
             Coordinates of the nodes.
         **kwargs : dict, optional
-            Additional configuration parameters passed to from_graph_kernel.
+            As in from_graph_kernel. By default each vertex has mass 1/n.
+            With measure="kernel", masses are proportional to column sums.
         """
         coo = sparse_matrix.tocoo()
         # Sparse kernels are typically stored as K[i, j] where i is the point
@@ -354,16 +364,18 @@ class DiffusionGeometry:
         Parameters
         ----------
         edge_index : np.ndarray
-            The edge indices of the graph (2, n_edges).
+            Shape (2, n_edges). Column (j, i) contributes the observation
+            at neighbour j to the local average at centre i.
         kernel : np.ndarray
-            The kernel weights for the edges.
+            Transition probabilities Pᵢⱼ in the same order as the edge columns.
         immersion_coords : np.ndarray
             Coordinates of the nodes.
         **kwargs : dict, optional
             Additional configuration parameters:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - mu (np.ndarray, optional): Stationary measure.
+            - measure: "uniform" (default), "kernel" for normalised column
+              sums of P, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
             - use_mean_centres (bool, default=False): Whether to use mean centering.
         """
@@ -376,9 +388,14 @@ class DiffusionGeometry:
         use_mean_centres = kwargs.get("use_mean_centres", False)
 
         n = immersion_coords.shape[0]
-        if measure is None:
-            measure = np.bincount(edge_index[0], weights=kernel, minlength=n)
-            measure = measure / measure.sum()
+        if isinstance(measure, str) and measure == "kernel":
+            # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
+            column_sums = np.bincount(edge_index[0], weights=kernel, minlength=n)
+            total = column_sums.sum()
+            if total <= 0:
+                raise ValueError("The kernel measure requires positive total mass.")
+            measure = column_sums / total
+        measure = integration_weights(n, measure)
         if function_basis is None:
             function_basis = np.eye(n)
 
@@ -412,17 +429,21 @@ class DiffusionGeometry:
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct from a graph defined by edge indices with uniform weights.
+        Construct a walk by choosing a neighbour uniformly at each vertex.
 
-        The diffusion kernel is defined as w_{ji} = 1/d(i) where d(i) is the in-degree of i.
-        The stationary measure mu is set to the in-degrees d(i).
+        For a path with three vertices the middle vertex has two neighbours.
+        The walk chooses each with probability 1/2. The middle vertex has
+        mass 1/3 by default, or mass 2 with measure="degree".
 
         Parameters
         ----------
         edge_index : np.ndarray
-            The edge indices of the graph (2, n_edges).
+            Shape (2, n_edges). Each column (j, i) lists j as a neighbour of i.
+            Include both directions for an undirected edge.
         **kwargs : dict, optional
             Additional configuration parameters:
+            - measure: "uniform" (default), "degree" for unnormalised
+              in-degrees, or one nonnegative mass per vertex.
             - immersion_coords (np.ndarray, optional): Coordinates, defaults to identity.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
             - Other arguments passed to from_graph_kernel.
@@ -438,19 +459,17 @@ class DiffusionGeometry:
             n = int(edge_index.max()) + 1
             immersion_coords = np.eye(n)
 
-        # Compute in-degrees (number of incoming edges for each node)
-        # edge_index[1] contains the target nodes i
-        target_indices = edge_index[1]
-        degrees = np.bincount(target_indices, minlength=n)
+        # Each of the dᵢ entries with centre i carries probability 1/dᵢ.
+        centres = edge_index[1]
+        degrees = np.bincount(centres, minlength=n)
+        edge_weights = 1.0 / degrees[centres]
 
-        # Compute kernel weights: w_{ji} = 1 / d(i)
-        # For each edge pointing to i, weight is 1/d(i)
-        # Note: edges pointing to nodes with degree 0 is impossible if they appear in target_indices
-        edge_weights = 1.0 / degrees[target_indices]
-
-        # Set measure to degrees
-        measure = degrees.astype(float)
-        kwargs["measure"] = measure
+        measure = kwargs.get("measure")
+        if isinstance(measure, str):
+            if measure == "degree":
+                kwargs["measure"] = degrees
+            elif measure != "uniform":
+                raise ValueError("Expected measure='uniform', 'degree', or an array.")
 
         return cls.from_graph_kernel(
             edge_index=edge_index,
@@ -679,15 +698,8 @@ class DiffusionGeometry:
         if k == self.dim:
             return operators.zero(space)
         if k == 0:
-            weak_matrix = operators.up_delta_weak(
-                self.cache.gamma_functions,
-                self.cache.gamma_mixed,
-                self.cache.gamma_coords,
-                None,
-                None,
-                self.triple.measure,
-                k,
-            )
+            # Scalar energy needs only Γ(φᵢ, φⱼ), independent of the immersion.
+            weak_matrix = contract("p,pij->ij", self.measure, self.cache.gamma_functions)
             return operators.LinearOperator(
                 domain=space,
                 codomain=space,
@@ -748,17 +760,9 @@ class DiffusionGeometry:
         Hess : A ↦ Sym²(T*M)
         f ↦ Hess(f) ∇df
         """
-        hess = operators.hessian_functions(
-            self.triple.function_basis,
-            self.triple.immersion_coords,
-            self.cache.gamma_coords_regularised,
-            # this is the only use of gamma_mixed_regularised so we do not cache it
-            self.triple.regularise(self.cache.gamma_mixed),
-            cdc=self.triple.cdc,
-        )
         weak_matrix = operators.hessian_02_sym_weak(
             self.triple.function_basis,
-            self._regularise(hess),
+            self.cache.hessian_functions,
             self.triple.measure,
             self.n_coefficients,
         )
