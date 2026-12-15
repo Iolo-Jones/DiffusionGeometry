@@ -315,15 +315,16 @@ def compute_eigenfunction_basis(
     n = K_sym.shape[0]
     n0_eff = int(min(max(1, n0), n))
 
-    # The energy eigenvalue is 1 − λ for a transition eigenvalue λ.
-    # Both solvers return increasing λ, so reverse their columns once.
+    # Low energy means eigenvalue λ near 1, so take the largest algebraic
+    # eigenvalues (not the largest |λ|, which can be near -1) and reverse
+    # them into increasing energy 1 - λ.
     if n0_eff < n:
         _, vectors = eigsh(K_sym, n0_eff, which="LA", tol=1e-2)
     else:
         _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
 
-    # Orthonormalise for the probability measure dᵢ / ∑ dᵢ. Dividing by
-    # a single sample instead would fail on disconnected graphs.
+    # Normalise so the basis is orthonormal for the probability measure
+    # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph.
     basis = (sym_normalisation @ vectors[:, ::-1]) * np.sqrt(row_sums.sum())
     if basis[:, 0].sum() < 0:
         basis[:, 0] *= -1

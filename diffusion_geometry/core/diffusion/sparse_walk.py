@@ -1,11 +1,24 @@
-"""Local diffusion geometry from the transition probabilities of a graph."""
+"""Local diffusion geometry from the transition probabilities of a graph.
 
-import numpy as np
-from scipy import sparse
+The same code runs on SciPy sparse matrices and on torch tensors, following
+the type of the matrix passed in.
+"""
 
-from diffusion_geometry._array import asarray, is_torch
+from diffusion_geometry._array import (
+    arange,
+    asarray,
+    index_sum,
+    indices,
+    is_complex,
+    is_torch,
+    namespace,
+    ones,
+    repeat,
+    sparse_entries,
+    sparse_matrix,
+)
 
-from .carre_du_champ import _graph_pairing
+from .carre_du_champ import step_pairing
 
 
 class SparseWalk:
@@ -39,89 +52,97 @@ class SparseWalk:
     """
 
     def __init__(self, matrix, *, adjacency=False, bandwidths=None):
-        if is_torch(matrix):
-            from .torch_sparse import Transition
-
-            self._transition = Transition(matrix, adjacency, bandwidths)
-            self._rho = self._transition.rho
-            return
-        if (not sparse.issparse(matrix) or matrix.ndim != 2
-                or matrix.shape[0] != matrix.shape[1]):
+        if getattr(matrix, "ndim", None) != 2 or matrix.shape[0] != matrix.shape[1]:
             raise ValueError("Expected a square sparse matrix")
         n = matrix.shape[0]
-        weights = matrix.tocoo()
-        if (np.iscomplexobj(weights.data) or not np.isfinite(weights.data).all()
-                or np.any(weights.data < 0)):
+        i, j, w = sparse_entries(matrix)
+        xp = namespace(w)
+        if is_complex(w) or not (xp.isfinite(w) & (w >= 0)).all():
             raise ValueError("Weights must be real, finite and nonnegative")
+        i, j, w = i[w > 0], j[w > 0], w[w > 0]
 
-        # Convert to float before combining parallel edges to avoid integer overflow.
-        transition = sparse.csr_matrix(weights.astype(float), copy=True)
-        transition.sum_duplicates()
-        transition.eliminate_zeros()
-        row_sums = np.asarray(transition.sum(axis=1)).ravel()
-        if not np.isfinite(row_sums).all():
+        row_sums = index_sum(w, i, n)
+        if not xp.isfinite(row_sums).all():
             raise ValueError("Row sums must be finite")
-        if not adjacency and not np.allclose(row_sums, 1, rtol=1e-6, atol=0):
+        if not adjacency and not (abs(row_sums - 1) <= 1e-6).all():
             raise ValueError("Transition rows must sum to one")
 
-        # CSR stores each row contiguously. Empty rows have no entries to divide.
-        row_lengths = np.diff(transition.indptr)
-        transition.data /= np.repeat(row_sums, row_lengths)
-        isolated = row_sums == 0
-        if isolated.any():
-            transition += sparse.diags(isolated.astype(float))
+        # Keep the steps as lists sorted by starting vertex, with the first
+        # step out of vertex i at position row_starts[i]. A vertex with no
+        # steps out stays where it is: every increment from it is zero.
+        self._i, self._j = i, j
+        self._p = w / row_sums[i]
+        self._row_starts = xp.searchsorted(i, arange(n + 1, like=i))
 
-        rho = np.ones(n) if bandwidths is None else np.array(bandwidths, dtype=float)
-        if rho.shape != (n,) or not np.isfinite(rho).all() or np.any(rho <= 0):
+        rho = ones(n, like=w) if bandwidths is None else 1.0 * asarray(bandwidths, w)
+        if rho.shape != (n,) or not (xp.isfinite(rho) & (rho > 0)).all():
             raise ValueError("Expected a finite positive bandwidth per vertex")
-        self._transition = transition
         self._rho = rho
 
-    def _rows(self, rows):
-        """Select starting vertices, preserving order and repetitions."""
-        n = self._transition.shape[0]
+    def _select(self, rows):
+        """
+        The steps out of the given vertices, in order and with repetitions.
+
+        Returns (rows, out, j, p): step e goes from rows[out[e]] to j[e]
+        with probability p[e], and out is sorted.
+        """
+        n = len(self._rho)
         if rows is None:
-            return np.arange(n)
-        rows = np.asarray(rows)
-        if rows.ndim != 1 or (rows.size and rows.dtype.kind not in "iu"):
+            return arange(n, like=self._i), self._i, self._j, self._p
+        try:
+            rows = indices(rows, self._i)
+        except TypeError as error:
+            raise ValueError("Expected a sequence of integer vertex indices") from error
+        if rows.ndim != 1 or ((rows < 0) | (rows >= n)).any():
             raise ValueError("Expected a one-dimensional sequence of vertex indices")
-        if np.any(rows < 0) or np.any(rows >= n):
-            raise ValueError("Vertex index out of range")
-        return rows.astype(np.intp, copy=False)
+
+        # Concatenate the CSR ranges row_starts[r] : row_starts[r + 1].
+        starts = self._row_starts[rows]
+        counts = self._row_starts[rows + 1] - starts
+        out = repeat(arange(len(rows), like=rows), counts)
+        offsets = arange(len(out), like=rows) - repeat(counts.cumsum(0) - counts, counts)
+        positions = starts[out] + offsets
+        return rows, out, self._j[positions], self._p[positions]
+
+    def _values(self, f):
+        """One value per vertex. Integers become floats so that differences can be negative."""
+        f = asarray(f, self._rho)  # torch values take the dtype of rho
+        if not is_torch(f) and f.dtype.kind in "biu":
+            f = f.astype(float)
+        if f.shape[:1] != self._rho.shape:
+            raise ValueError("Expected one value per vertex")
+        return f
 
     def edge_rates(self):
         """
         Return the coefficients aᵢⱼ = P[i, j] / (2ρᵢ) of the uncentred Γ.
 
-        The result is a new (n, n) CSR matrix. We omit the diagonal because
+        The result is a new (n, n) sparse matrix. We omit the diagonal because
         staying at i makes every increment f(j) − f(i) zero.
         """
-        if is_torch(self._rho):
-            return self._transition.rates()
-        rates = self._transition.copy()
-        rates.data /= np.repeat(2 * self._rho, np.diff(rates.indptr))
-        rates.setdiag(0)
-        rates.eliminate_zeros()
-        return rates
+        moves = self._i != self._j
+        i, j = self._i[moves], self._j[moves]
+        n = len(self._rho)
+        return sparse_matrix(i, j, self._p[moves] / (2 * self._rho[i]), (n, n))
 
     def generator(self, f, *, rows=None):
         """
-        Compute the mean change per unit time, Lf(i) = (Pf(i) − f(i)) / ρᵢ.
+        Apply the generator, the mean change per unit time:
+
+            Lf(i) = (Pf(i) − f(i)) / ρᵢ.
 
         Supply one scalar f[i] per vertex. Returns one value per starting
         vertex in rows, in the order given, or all n values by default.
         """
-        values = asarray(f, self._rho)
-        if values.shape != self._rho.shape:
+        f = self._values(f)
+        if f.ndim != 1:
             raise ValueError("Expected one scalar per vertex")
-        if is_torch(self._rho):
-            return self._transition.generator(values, rows)
-        rows = self._rows(rows)
-        return (self._transition[rows] @ values - values[rows]) / self._rho[rows]
+        rows, out, j, p = self._select(rows)
+        return index_sum(p * (f[j] - f[rows[out]]), out, len(rows)) / self._rho[rows]
 
     def gamma(self, f, h, *, rows=None, use_mean_centres=False, block_bytes=1024**2):
         """
-        Pair changes in two measurements over one step from vertex i.
+        Carré du champ of f and h at each starting vertex i,
 
         Γᵢ(f, h) = Σⱼ P[i, j] (f(j) − f(i)) (h(j) − h(i)) / (2ρᵢ).
 
@@ -136,30 +157,23 @@ class SparseWalk:
             destinations. A deterministic step then has zero energy even
             when it changes f.
         block_bytes : int or None, optional
-            Above this many bytes of edge outer products (default 1 MiB),
-            NumPy splits the reduction into blocks and torch uses grouped
-            matrix products. None materialises all edge products at once.
+            Memory budget for the per-edge outer products (default 1 MiB).
+            None computes all edges at once.
 
         Returns
         -------
-        ndarray, shape (len(rows), *F, *H)
+        array, shape (len(rows), *F, *H)
             One pairing per component of f and h at each requested vertex.
         """
-        f, h = asarray(f, self._rho), asarray(h, self._rho)
-        if f.shape[:1] != self._rho.shape or h.shape[:1] != self._rho.shape:
-            raise ValueError("Both functions need one value per vertex")
-        if is_torch(self._rho):
-            return self._transition.gamma(f, h, rows, use_mean_centres, block_bytes)
-        all_rows = rows is None
-        rows = self._rows(rows)
-        transition = self._transition if all_rows else self._transition[rows]
-        return _graph_pairing(
-            f, h, transition, rows, self._rho[rows], use_mean_centres, block_bytes
+        f, h = self._values(f), self._values(h)
+        rows, out, j, p = self._select(rows)
+        return step_pairing(
+            f, h, rows, out, j, p, self._rho[rows], use_mean_centres, block_bytes
         )
 
     def gamma2(self, f, h=None, *, rows=None):
         """
-        Compare the change in Γ with the effect of diffusing each function.
+        Iterated carré du champ Γ₂ of f and h at each starting vertex,
 
         2Γ₂(f, h) = LΓ(f, h) − Γ(Lf, h) − Γ(f, Lh).
 
@@ -167,35 +181,30 @@ class SparseWalk:
         Returns one scalar per vertex in rows, or all n values by default.
         Here Γ always uses increments from the starting vertex.
         """
-        f = asarray(f, self._rho)
-        h = f if h is None else asarray(h, self._rho)
-        if f.shape != self._rho.shape or h.shape != self._rho.shape:
+        f = self._values(f)
+        h = f if h is None else self._values(h)
+        if f.ndim != 1 or h.ndim != 1:
             raise ValueError("Expected one scalar per vertex")
-        if is_torch(self._rho):
-            return self._transition.gamma2(f, h, rows)
-        rows = self._rows(rows)
+        all_rows = rows is None
+        rows, out, j, p = self._select(rows)
 
-        # The outer step needs Lf, Lh and Γ at the centres and their neighbours.
-        # Computing these three quantities reaches one further step out.
-        transition = self._transition[rows]
-        neighbourhood = np.union1d(rows, transition.indices)
-        centres = np.searchsorted(neighbourhood, rows)
-        local = transition[:, neighbourhood]
-        Lf = self.generator(f, rows=neighbourhood)
-        Lh = Lf if h is f else self.generator(h, rows=neighbourhood)
-        gamma = self.gamma(f, h, rows=neighbourhood)
-        rho = self._rho[rows]
+        # The outer step needs Lf, Lh and Γ at both ends of every step.
+        if all_rows:
+            vertices, start, end = None, out, j
+        else:
+            # Evaluate them only on the vertices involved, and reindex.
+            xp = namespace(j)
+            vertices, inverse = xp.unique(xp.concatenate((rows, j)), return_inverse=True)
+            start, end = inverse[: len(rows)][out], inverse[len(rows):]
+        Lf = self.generator(f, rows=vertices)
+        Lh = Lf if h is f else self.generator(h, rows=vertices)
+        gamma = self.gamma(f, h, rows=vertices)
 
-        # Index both ends of each step within the local array.
-        i = np.repeat(centres, np.diff(local.indptr))
-        j = local.indices
-
-        def pair(u, v):
-            # Sum the weighted products over each nonempty transition row.
-            products = (u[j] - u[i]) * (v[j] - v[i])
-            return np.add.reduceat(local.data * products, local.indptr[:-1]) / (2 * rho)
-
-        local_f = f[neighbourhood].astype(Lf.dtype, copy=False)
-        local_h = h[neighbourhood].astype(Lh.dtype, copy=False)
-        L_gamma = (local @ gamma - gamma[centres]) / rho
-        return (L_gamma - pair(Lf, local_h) - pair(local_f, Lh)) / 2
+        # Sum each term of 2Γ₂ over the steps i → j:
+        #   LΓ:       P[i, j] (Γ(j) − Γ(i)) / ρᵢ
+        #   Γ(Lf, h): P[i, j] (Lf(j) − Lf(i)) (h(j) − h(i)) / (2ρᵢ), and Γ(f, Lh).
+        rho = self._rho[rows[out]]
+        df, dh = f[j] - f[rows[out]], h[j] - h[rows[out]]
+        change = (gamma[end] - gamma[start]) / rho
+        cross = ((Lf[end] - Lf[start]) * dh + df * (Lh[end] - Lh[start])) / (2 * rho)
+        return index_sum(p * (change - cross), out, len(rows)) / 2

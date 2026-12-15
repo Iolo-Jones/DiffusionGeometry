@@ -12,19 +12,22 @@ from .geometry_engine import GeometryEngine
 
 
 def cache_by_degree(method):
-    """Keep computed forms and operators alive only as long as their geometry."""
+    """
+    Cache a method of one argument (the degree) on its instance.
+
+    Unlike lru_cache, the cache is stored on the instance, so it is freed
+    together with the geometry. form_space(1) and form_space(degree=1)
+    share one entry.
+    """
     parameters = signature(method)
 
     @wraps(method)
     def cached(self, *args, **kwargs):
-        if kwargs or len(args) != 1:
-            # Preserve each public spelling (degree= or k=) and argument errors.
-            args = parameters.bind(self, *args, **kwargs).args[1:]
-        k, = args
-        cache = self.__dict__.setdefault("_by_degree", {})
-        key = (method, k)
+        (degree,) = parameters.bind(self, *args, **kwargs).args[1:]
+        cache = self.__dict__.setdefault("_cache_by_degree", {})
+        key = (method.__name__, degree)
         if key not in cache:
-            cache[key] = method(self, k)
+            cache[key] = method(self, degree)
         return cache[key]
 
     return cached

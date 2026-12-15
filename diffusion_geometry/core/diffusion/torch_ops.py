@@ -117,7 +117,37 @@ def _grouped_products(rows, left, right, n, sorted_rows):
 
 
 def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_rows=False):
-    """Pair increments along j ← centres[i], accumulating into output row i."""
+    """
+    Carré du champ on a list of edges, as in carre_du_champ_graph.
+
+    Edge e is a step from point centres[i[e]] to point j[e] with probability
+    p[e], and contributes to output row i[e].
+
+    Parameters
+    ----------
+    f, h : tensor
+        Functions with arbitrary trailing dimensions.
+        Shape: [n, ...]
+    p, i, j : tensor
+        Transition probabilities, output rows and destinations.
+        Shape: [num_edges]
+    centres : tensor
+        Starting point of each output row.
+        Shape: [rows]
+    rho : tensor, optional
+        Local bandwidths ρ of the output rows.
+        Shape: [rows]
+    mean : bool
+        Whether to use local means as centres for covariance.
+    block_bytes : int, optional
+        If the per-edge outer products would exceed this many bytes,
+        sum them with batched matrix products instead.
+
+    Returns
+    -------
+    cdc : tensor
+        Shape: [rows, f_shape, h_shape]
+    """
     if block_bytes is not None and block_bytes <= 0:
         raise ValueError("block_bytes must be positive")
     n = len(centres)
@@ -145,10 +175,13 @@ def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_
 
 
 def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
-    """Sum the outer products of increments in one matrix multiplication.
+    """
+    Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
 
-    Flatten the steps of all walks into one edge axis. For step i → j,
-    row e of D is φ(j) − cᵢ(φ) and wₑ = μᵢ Pᵢⱼ / (2ρᵢ).
+    Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
+    matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
+    The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
+    an edge_index [2, num_edges].
     """
     mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
     if kernel.ndim == 2:
