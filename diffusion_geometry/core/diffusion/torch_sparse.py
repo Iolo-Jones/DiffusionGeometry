@@ -2,15 +2,9 @@
 
 import torch
 
-from diffusion_geometry._array import asarray, indices
+from diffusion_geometry._array import asarray, indices, sparse_matrix
 
 from .torch_ops import edge_pairing
-
-
-def coo(i, j, values, shape):
-    return torch.sparse_coo_tensor(
-        torch.stack((i, j)), values, shape, check_invariants=False
-    ).coalesce()
 
 
 def row_entries(offsets, rows):
@@ -45,7 +39,7 @@ class Transition:
             raise ValueError("Transition rows must sum to one")
         isolated = torch.where(degrees == 0)[0]
         self.degrees = degrees.masked_fill(degrees == 0, 1)
-        p = coo(
+        p = sparse_matrix(
             torch.cat((i, isolated)),
             torch.cat((j, isolated)),
             torch.cat((w / self.degrees[i], w.new_ones(len(isolated)))),
@@ -62,7 +56,7 @@ class Transition:
         keep = (self.i != self.j) & (self.p > 0)
         i = self.i[keep]
         n = len(self.rho)
-        return coo(i, self.j[keep], self.p[keep] / (2 * self.rho[i]), (n, n))
+        return sparse_matrix(i, self.j[keep], self.p[keep] / (2 * self.rho[i]), (n, n))
 
     def select(self, rows):
         n = len(self.rho)
