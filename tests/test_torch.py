@@ -284,3 +284,33 @@ def test_constant_trial_needs_no_eigensolve(device, monkeypatch):
     x = torch.randn(24, 3, requires_grad=True, device=device)
     dg = DG.from_point_cloud(x, fixed_bandwidth=1.0, n_function_basis=1)
     torch.testing.assert_close(dg.function_basis, torch.ones_like(x[:, :1]))
+
+
+def test_heat_flow_gradients_at_repeated_modes(device):
+    # Two identical components give double eigenvalues at both 0 and 2.
+    edges = torch.tensor([[0, 1, 2, 3], [1, 0, 3, 2]], device=device)
+    rates = torch.ones(4, device=device, dtype=torch.double, requires_grad=True)
+    coords = torch.eye(4, device=device, dtype=rates.dtype)
+
+    def diffuse(p):
+        dg = DG.from_graph_kernel(edges, p, coords)
+        return dg.laplacian(0).heat_flow(0.4).matrix
+
+    expected = torch.block_diag(
+        *([torch.tensor([[1.0, -1.0], [-1.0, 1.0]], device=device, dtype=rates.dtype)] * 2)
+    )
+    torch.testing.assert_close(diffuse(rates), torch.linalg.matrix_exp(-0.4 * expected))
+    assert torch.autograd.gradcheck(diffuse, (rates,), fast_mode=True)
+
+
+@pytest.mark.parametrize("kind", ["array", "list", "tensor"])
+def test_complex_signals_on_real_trials(device, kind):
+    dg = DG.from_edges(torch.tensor([[1, 0], [0, 1]], device=device))
+    z = np.array([1 + 2j, 3 - 4j], dtype=np.complex64)
+    expected = torch.tensor(z, device=device)
+    values = {"array": z, "list": z.tolist(), "tensor": expected}[kind]
+    f = Function.from_coeffs(values, dg)
+    torch.testing.assert_close(f.to_pointwise_basis(), expected, check_dtype=False)
+    torch.testing.assert_close(dg.function(values).coeffs, expected, check_dtype=False)
+    applied = dg.laplacian(0)(f)
+    torch.testing.assert_close(applied.coeffs, expected - expected.flip(0), check_dtype=False)

@@ -19,8 +19,9 @@ def asarray(x, like=None):
     if is_torch(like):
         import torch
 
-        if is_torch(x) and x.is_complex() and not like.is_complex():
-            return x.to(device=like.device)
+        complex_input = x.is_complex() if is_torch(x) else np.iscomplexobj(x)
+        if complex_input and not like.is_complex():
+            return torch.as_tensor(x, device=like.device)
         return torch.as_tensor(x, device=like.device, dtype=like.dtype)
     if is_torch(x):
         if like is not None:
@@ -53,3 +54,10 @@ def sqrt_nonnegative(x):
     if is_torch(x):
         return x.clamp_min(0).sqrt()
     return np.sqrt(np.maximum(x, 0))
+
+
+def promote_for_signal(matrix, signal):
+    """Torch matrix products require matching real or complex dtypes."""
+    if is_torch(signal) and signal.is_complex():
+        return matrix.to(signal.dtype)
+    return matrix
