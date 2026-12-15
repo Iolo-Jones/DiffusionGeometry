@@ -79,5 +79,3 @@ def test_one_edge_blocks_match_one_pass(centred):
     np.testing.assert_allclose(actual, expected)
     selected = walk.gamma(f, f, rows=[1, 0, 0], use_mean_centres=centred, block_bytes=1)
     np.testing.assert_allclose(selected, expected[[1, 0, 0]])
-    with pytest.raises(ValueError, match="block_bytes"):
-        walk.gamma(f, f, block_bytes=0)

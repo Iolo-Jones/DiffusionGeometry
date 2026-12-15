@@ -10,6 +10,7 @@ from diffusion_geometry import operators, tensors
 from diffusion_geometry._array import (
     asarray,
     eye,
+    index_sum,
     indices,
     is_torch,
     namespace,
@@ -42,25 +43,22 @@ def _energy_form(kernel, neighbours, bandwidths, use_mean_centres):
 
 class DiffusionGeometry:
     """
-    Represent functions and differential forms on a finite sample.
+    A diffusion geometry framework for discrete data.
 
-    Column i of function_basis contains the values of φᵢ. A function
-    has the form ∑ᵢ cᵢ φᵢ. A one-form has the form ∑ᵢⱼ aᵢⱼ φᵢ dxⱼ,
-    where xⱼ is an immersion coordinate. For forms and tensors only
-    the first n_coefficients columns contribute.
+    This class provides a global coordinate-free representation of differential
+    operators (Laplacian, exterior derivative, Hessian, etc.) by expanding all
+    objects in a basis of coefficient functions {φ_i} and the derivatives of
+    the immersion/embedding coordinates.
 
-    The weak function Laplacian has entries Mᵢⱼ = ∫ Γ(φᵢ, φⱼ) dμ.
-    If Gᵢⱼ = ∫ φᵢ φⱼ dμ, a mode solves Mc = λGc on the retained trials.
-    The kernel eigenfunctions supply trials. Changing μ can change
-    the modes even with those trials fixed.
+    Given coefficient functions {φ_i} of the Laplacian (ordered by ascending
+    eigenvalues), the Dirichlet energy E(φ_i) increases with i. Restricting to
+    the first n_coefficients allows for a low-rank approximation of the
+    geometric structures.
 
-    A kernel P chooses the next point in a walk. A measure μ chooses
-    how much each starting point contributes to an integral. For example,
-    the energy of f is ∑ᵢ μᵢ Γ(f, f)(i).
-
-    All from_* constructors give each point mass 1/n by default. Supply
-    an array of masses, use measure="kernel" for a kernel or point cloud,
-    or use measure="degree" for an edge list.
+    The Markov kernel decides how the random walk moves, which defines the
+    carré du champ Γ. The measure μ decides how much each point counts in an
+    integral, such as the energy ∫ Γ(f, f) dμ = ∑_p μ_p Γ(f, f)(p). Every
+    constructor uses the uniform measure μ_p = 1/n by default.
     """
 
     def __init__(
@@ -444,17 +442,14 @@ class DiffusionGeometry:
                 function_basis = asarray(function_basis, like)
         if isinstance(measure, str) and measure == "kernel":
             # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
-            if is_torch(kernel):
-                column_sums = kernel.new_zeros(n).index_add(0, edge_index[0], kernel)
-            else:
-                column_sums = np.bincount(edge_index[0], weights=kernel, minlength=n)
+            column_sums = index_sum(kernel, edge_index[0], n)
             total = column_sums.sum()
             if total <= 0:
                 raise ValueError("The kernel measure requires positive total mass.")
             measure = column_sums / total
         measure = integration_weights(n, measure, like=kernel)
         if function_basis is None:
-            function_basis = eye(n, kernel) if is_torch(kernel) else np.eye(n)
+            function_basis = eye(n, kernel)
 
         cdc = partial(
             carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,
@@ -506,18 +501,17 @@ class DiffusionGeometry:
 
         like = immersion_coords if is_torch(immersion_coords) else edge_index
         edge_index = indices(edge_index, like)
-        xp = namespace(edge_index)
         if immersion_coords is None:
             n = int(edge_index.max()) + 1
-            options = {"device": edge_index.device} if is_torch(edge_index) else {}
-            immersion_coords = xp.eye(n, **options)
+        else:
+            n = len(immersion_coords)
 
         # Each of the dᵢ entries with centre i carries probability 1/dᵢ.
         centres = edge_index[1]
-        degrees = xp.bincount(centres, minlength=len(immersion_coords))
-        if is_torch(immersion_coords) and not immersion_coords.is_floating_point():
-            immersion_coords = immersion_coords.float()
-        edge_weights = 1.0 / asarray(degrees[centres], immersion_coords)
+        degrees = namespace(edge_index).bincount(centres, minlength=n)
+        edge_weights = 1.0 / degrees[centres]
+        if immersion_coords is None:
+            immersion_coords = eye(n, edge_weights)
 
         measure = kwargs.get("measure")
         if isinstance(measure, str):

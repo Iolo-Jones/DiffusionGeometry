@@ -1,20 +1,25 @@
 import numpy as np
 
+from diffusion_geometry._array import indices as device_indices, is_torch
 
-def validate_indices(indices, n_source, n_target):
-    """Copy a map from n_source points to indices 0, …, n_target − 1."""
-    array = np.asarray(indices)
-    if array.shape != (n_source,):
+
+def validate_indices(indices, n_source, n_target, like=None):
+    """
+    Check a map from n_source points to n_target points, given by one
+    target index per source point. Returns a copy, on the device of `like`
+    for torch tensors and read-only for NumPy.
+    """
+    if is_torch(like):
+        indices = device_indices(indices, like).clone()
+    else:
+        indices = np.array(indices)
+        if indices.dtype.kind not in "iu":
+            raise TypeError("Indices must be integers.")
+    if indices.shape != (n_source,):
         raise ValueError("Expected one target index per source point.")
-    # NumPy silently converts a mixed list of booleans and integers to integers.
-    if array.dtype.kind not in "iu" or (
-        not isinstance(indices, np.ndarray)
-        and any(isinstance(i, (bool, np.bool_)) for i in indices)
-    ):
-        raise TypeError("Indices must be integers, excluding booleans.")
-    if np.any(array < 0) or np.any(array >= n_target):
+    if ((indices < 0) | (indices >= n_target)).any():
         raise ValueError("Target index out of bounds.")
-
-    result = array.astype(np.intp, copy=True)
-    result.flags.writeable = False
-    return result
+    if not is_torch(indices):
+        indices = indices.astype(np.intp)
+        indices.flags.writeable = False
+    return indices

@@ -19,8 +19,24 @@ def tune_bandwidth(entries, grid):
     return pair[0], 2 * slope
 
 
+def _native_indices(x, k, block_size):
+    """Indices of the k nearest points, comparing a block of query rows at a time."""
+    if block_size is None:
+        # Keep the distance table within 64 MiB, down to a single query.
+        block_size = max(1, (64 * 1024**2) // (len(x) * x.element_size()))
+    if block_size <= 0:
+        raise ValueError("knn_block_size must be positive")
+    # Direct differences keep close neighbours distinguishable even
+    # when one far-away point dominates the diameter of the cloud.
+    return torch.cat([
+        torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
+        .topk(k, largest=False).indices
+        for queries in x.split(block_size)
+    ])
+
+
 def _keops_indices(x, k):
-    """Fuse squared distances with top-k. Only the selected indices survive."""
+    """Indices of the k nearest points, fusing distances and selection in KeOps."""
     if x.device.type not in ("cpu", "cuda"):
         raise ValueError("KeOps requires a CPU or CUDA tensor")
     try:
@@ -28,47 +44,32 @@ def _keops_indices(x, k):
     except ImportError as exc:
         raise ImportError("Install diffusion_geometry[keops] to use knn_backend='keops'.") from exc
 
-    with torch.no_grad():
-        points = x.contiguous()
-        queries = LazyTensor(points[:, None, :])
-        candidates = LazyTensor(points[None, :, :])
-        squared = ((queries - candidates) ** 2).sum(-1)
-        backend = "GPU" if x.is_cuda else "CPU"
-        return squared.argKmin(k, dim=1, backend=backend).reshape(len(x), k).long()
+    queries = LazyTensor(x.contiguous()[:, None, :])
+    candidates = LazyTensor(x.contiguous()[None, :, :])
+    squared = ((queries - candidates) ** 2).sum(-1)
+    backend = "GPU" if x.is_cuda else "CPU"
+    return squared.argKmin(k, dim=1, backend=backend).reshape(len(x), k).long()
 
 
 def neighbours(x, k, block_size=None, *, backend="native"):
-    """Search in row blocks, then differentiate only the selected distances."""
+    """
+    k nearest neighbours of each point, with distances differentiable in x.
+
+    Choosing the neighbours is discrete, so gradients flow only through the
+    distances to the chosen points.
+    """
     n = len(x)
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
-    if backend == "keops":
-        if block_size is not None:
-            raise ValueError("knn_block_size applies only to native search")
-        j = _keops_indices(x, k)
-        return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
-    if backend != "native":
-        raise ValueError("Expected knn_backend='native' or 'keops'")
-    if block_size is None:
-        # Keep the distance table within 64 MiB, down to a single query.
-        block_size = max(1, (64 * 1024**2) // (n * x.element_size()))
-    if block_size <= 0:
-        raise ValueError("knn_block_size must be positive")
     with torch.no_grad():
-        # Direct differences keep close neighbours distinguishable even
-        # when one far-away point dominates the diameter of the cloud.
-        rows = []
-        values = []
-        for queries in x.split(block_size):
-            distances = torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
-            nearest = distances.topk(k, largest=False)
-            rows.append(nearest.indices)
-            if not x.requires_grad:
-                values.append(nearest.values)
-            del distances
-        j = torch.cat(rows)
-        if values:
-            return torch.cat(values), j
+        if backend == "native":
+            j = _native_indices(x, k, block_size)
+        elif backend == "keops":
+            if block_size is not None:
+                raise ValueError("knn_block_size applies only to native search")
+            j = _keops_indices(x, k)
+        else:
+            raise ValueError("Expected knn_backend='native' or 'keops'")
     return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
 
 
@@ -142,7 +143,37 @@ def _grouped_products(rows, left, right, n, sorted_rows):
 
 
 def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_rows=False):
-    """Pair increments along j ← centres[i], accumulating into output row i."""
+    """
+    Carré du champ on a list of edges, as in carre_du_champ_graph.
+
+    Edge e is a step from point centres[i[e]] to point j[e] with probability
+    p[e], and contributes to output row i[e].
+
+    Parameters
+    ----------
+    f, h : tensor
+        Functions with arbitrary trailing dimensions.
+        Shape: [n, ...]
+    p, i, j : tensor
+        Transition probabilities, output rows and destinations.
+        Shape: [num_edges]
+    centres : tensor
+        Starting point of each output row.
+        Shape: [rows]
+    rho : tensor, optional
+        Local bandwidths ρ of the output rows.
+        Shape: [rows]
+    mean : bool
+        Whether to use local means as centres for covariance.
+    block_bytes : int, optional
+        If the per-edge outer products would exceed this many bytes,
+        sum them with batched matrix products instead.
+
+    Returns
+    -------
+    cdc : tensor
+        Shape: [rows, f_shape, h_shape]
+    """
     if block_bytes is not None and block_bytes <= 0:
         raise ValueError("block_bytes must be positive")
     n = len(centres)
@@ -170,10 +201,13 @@ def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_
 
 
 def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
-    """Sum the outer products of increments in one matrix multiplication.
+    """
+    Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
 
-    Flatten the steps of all walks into one edge axis. For step i → j,
-    row e of D is φ(j) − cᵢ(φ) and wₑ = μᵢ Pᵢⱼ / (2ρᵢ).
+    Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
+    matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
+    The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
+    an edge_index [2, num_edges].
     """
     mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
     if kernel.ndim == 2:
