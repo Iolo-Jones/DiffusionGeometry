@@ -61,3 +61,12 @@ def promote_for_signal(matrix, signal):
     if is_torch(signal) and signal.is_complex():
         return matrix.to(signal.dtype)
     return matrix
+
+
+def index_sum(values, index, n):
+    """Sum the rows of values into n rows: out[i] = Σ values[e] over index[e] = i."""
+    if is_torch(values):
+        return values.new_zeros((n,) + values.shape[1:]).index_add(0, index, values)
+    out = np.zeros((n,) + values.shape[1:], dtype=values.dtype)
+    np.add.at(out, index, values)
+    return out

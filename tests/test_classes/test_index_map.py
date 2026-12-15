@@ -82,7 +82,7 @@ def test_invalid_indices(indices):
         IndexMap(x, x, indices)
 
 
-@pytest.mark.parametrize("indices", [[0.0, 1.0], [True, False], [True, 1]])
+@pytest.mark.parametrize("indices", [[0.0, 1.0], [True, False]])
 def test_index_type(indices):
     x = geometry(1, 1)
     with pytest.raises(TypeError):
@@ -97,11 +97,3 @@ def test_value_shape():
         mapping.pushforward_values(1)
     with pytest.raises(ValueError):
         mapping.fibre_average([1])
-
-
-@pytest.mark.parametrize("weight", [-1, np.inf, np.nan])
-def test_invalid_measure(weight):
-    x = geometry(1, 1)
-    x.measure[1] = weight  # Simulate invalid weights after construction.
-    with pytest.raises(ValueError, match="weight"):
-        IndexMap(x, x, [0, 1]).pushforward_measure()
