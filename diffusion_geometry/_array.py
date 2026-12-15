@@ -42,7 +42,12 @@ def indices(x, like):
         if result.numel() and result.dtype not in (torch.int32, torch.int64):
             raise TypeError("Expected integer indices.")
         return result.long()
-    return np.asarray(x)
+    x = np.asarray(x)
+    if not x.size:
+        return x.astype(np.intp)
+    if x.dtype.kind not in "iu":
+        raise TypeError("Expected integer indices.")
+    return x
 
 
 def eye(n, like):
@@ -68,6 +73,8 @@ def index_sum(values, index, n):
     """Sum the rows of values into n rows: out[i] = Σ values[e] over index[e] = i."""
     if is_torch(values):
         return values.new_zeros((n,) + values.shape[1:]).index_add(0, index, values)
+    if values.ndim == 1 and values.dtype.kind == "f":
+        return np.bincount(index, weights=values, minlength=n)  # fast path
     out = np.zeros((n,) + values.shape[1:], dtype=values.dtype)
     np.add.at(out, index, values)
     return out
@@ -112,12 +119,21 @@ def sparse_matrix(rows, cols, values, shape):
 
 
 def sparse_entries(matrix):
-    """Rows, columns and values of a sparse matrix, sorted by row then column."""
+    """
+    Rows, columns and values of a sparse matrix, sorted by row then column.
+
+    Repeated entries are summed. Integer values become floating point first,
+    so the sums cannot overflow.
+    """
     if is_torch(matrix):
+        if not (matrix.is_floating_point() or matrix.is_complex()):
+            matrix = matrix.float()
         matrix = matrix.to_sparse_coo().coalesce()
         rows, cols = matrix.indices()
         return rows, cols, matrix.values()
     matrix = sparse.csr_matrix(matrix)
+    if matrix.dtype.kind in "biu":
+        matrix = matrix.astype(float)
     matrix.sum_duplicates()
     coo = matrix.tocoo()
     return coo.row.astype(np.intp), coo.col.astype(np.intp), coo.data
@@ -130,3 +146,7 @@ def find_sorted(keys, query):
     position = namespace(keys).searchsorted(keys, query)
     found = keys[position.clip(0, len(keys) - 1)] == query
     return position if found.all() else None
+
+
+def is_complex(x):
+    return x.is_complex() if is_torch(x) else np.iscomplexobj(x)
