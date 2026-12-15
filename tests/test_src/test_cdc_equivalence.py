@@ -101,7 +101,7 @@ if __name__ == "__main__":
 
 
 @pytest.mark.parametrize("centred", [True, False])
-def test_unsigned_features_across_edge_blocks(centred):
+def test_unsigned_features_with_parallel_edges(centred):
     # Both downward increments and fractional averages need a floating dtype.
     n = 3
     neighbours = np.tile([0, 1, 2], (n, 64))

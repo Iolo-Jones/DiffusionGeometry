@@ -65,3 +65,19 @@ def test_invalid_input_shapes_and_bandwidths():
         SparseWalk(sparse.eye(2), bandwidths=[1, 0])
     with pytest.raises(ValueError):
         SparseWalk(sparse.eye(2)).gamma(np.ones(2), np.ones(3))
+
+
+@pytest.mark.parametrize("centred", [False, True])
+def test_one_edge_blocks_match_one_pass(centred):
+    # Unsorted edges, including two parallel steps from 0 to 1.
+    edges = np.array([[0, 1, 0, 1], [1, 0, 0, 0]])
+    weights = np.array([1., .25, .5, .25])
+    f = np.array([255, 0], dtype=np.uint8)
+    walk = SparseWalk(sparse.csr_matrix([[.5, .5], [1, 0]]))
+    expected = walk.gamma(f, f, use_mean_centres=centred, block_bytes=None)
+    actual = carre_du_champ_graph(f, f, weights, edges, use_mean_centres=centred, block_bytes=1)
+    np.testing.assert_allclose(actual, expected)
+    selected = walk.gamma(f, f, rows=[1, 0, 0], use_mean_centres=centred, block_bytes=1)
+    np.testing.assert_allclose(selected, expected[[1, 0, 0]])
+    with pytest.raises(ValueError, match="block_bytes"):
+        walk.gamma(f, f, block_bytes=0)

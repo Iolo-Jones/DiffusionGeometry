@@ -3,6 +3,8 @@
 import numpy as np
 from scipy import sparse
 
+from .carre_du_champ import _graph_pairing
+
 
 class SparseWalk:
     """
@@ -105,7 +107,7 @@ class SparseWalk:
         rows = self._rows(rows)
         return (self._transition[rows] @ values - values[rows]) / self._rho[rows]
 
-    def gamma(self, f, h, *, rows=None, use_mean_centres=False):
+    def gamma(self, f, h, *, rows=None, use_mean_centres=False, block_bytes=1024**2):
         """
         Pair changes in two measurements over one step from vertex i.
 
@@ -121,6 +123,9 @@ class SparseWalk:
             Replace f(i), h(i) by Pf(i), Ph(i) to measure covariance between
             destinations. A deterministic step then has zero energy even
             when it changes f.
+        block_bytes : int or None, optional
+            Budget for temporary outer products, in bytes (default 1 MiB).
+            Process at least one edge per block. None processes all at once.
 
         Returns
         -------
@@ -130,26 +135,12 @@ class SparseWalk:
         f, h = np.asarray(f), np.asarray(h)
         if f.shape[:1] != self._rho.shape or h.shape[:1] != self._rho.shape:
             raise ValueError("Both functions need one value per vertex")
+        all_rows = rows is None
         rows = self._rows(rows)
-        dtype = np.result_type(f.dtype, h.dtype, float)
-        component_shape = f.shape[1:] + h.shape[1:]
-        result = np.empty((len(rows),) + component_shape, dtype=dtype)
-
-        transition = self._transition
-        for row, i in enumerate(rows):
-            start, stop = transition.indptr[i:i + 2]
-            neighbours = transition.indices[start:stop]
-            probabilities = transition.data[start:stop]
-
-            # Each row of df or dh is one possible increment from i. Keep
-            # only this neighbourhood in memory and pair all components at once.
-            x = f[neighbours].astype(dtype, copy=False).reshape(len(neighbours), -1)
-            y = h[neighbours].astype(dtype, copy=False).reshape(len(neighbours), -1)
-            df = x - (probabilities @ x if use_mean_centres else f[i].ravel())
-            dh = y - (probabilities @ y if use_mean_centres else h[i].ravel())
-            pairing = df.T @ (probabilities[:, None] * dh)
-            result[row] = pairing.reshape(component_shape) / (2 * self._rho[i])
-        return result
+        transition = self._transition if all_rows else self._transition[rows]
+        return _graph_pairing(
+            f, h, transition, rows, self._rho[rows], use_mean_centres, block_bytes
+        )
 
     def gamma2(self, f, h=None, *, rows=None):
         """
