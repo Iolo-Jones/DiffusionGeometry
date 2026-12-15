@@ -181,44 +181,62 @@ def gamma_compound(gamma_coords, k):
 
     Parameters
     ----------
-    gamma_coords : array of shape (n, d, e)
-        Pairings of d coordinate differentials with e differentials.
-        Usually both frames coincide. For pullbacks they can differ.
+    gamma_coords : array
+        Pairings Γ(dxᵢ, dyₐ) at each point. For a single frame, x = y.
+        Shape: [n, d, e]
     k : int
         Form degree.
 
     Returns
     -------
-    submatrices, determinants : arrays
-        For each point and pair of increasing k-tuples I, J, return
-        Γ[I, J] and its determinant. The first three axes have lengths
-        n, binom(d, k) and binom(e, k), in lexicographic order.
+    submatrices : array
+        Γ[I, J] for increasing k-tuples I and J in lexicographic order.
+        Shape: [n, comb(d, k), comb(e, k), k, k]
+    dets : array
+        Each determinant pairs the wedge products dx_I and dy_J.
+        Shape: [n, comb(d, k), comb(e, k)]
     """
     n, d, e = gamma_coords.shape
+
+    # The empty determinant is one. Each 1 × 1 minor is its only entry.
     if k == 0:
-        return np.empty((n, 1, 1, 0, 0)), np.ones((n, 1, 1), dtype=gamma_coords.dtype)
+        submatrices = np.empty((n, 1, 1, 0, 0), dtype=gamma_coords.dtype)
+        return submatrices, np.ones((n, 1, 1), dtype=gamma_coords.dtype)
     if k == 1:
         return gamma_coords[..., None, None], gamma_coords
-    if k == d == e:
-        return gamma_coords[:, None, None], np.linalg.det(gamma_coords)[:, None, None]
 
+    # In top degree a square pairing has just one minor, the whole matrix.
+    if k == d == e:
+        return gamma_coords[:, None, None], det(gamma_coords)[:, None, None]
+
+    # Choose the row and column tuples independently. Keep the two
+    # k-indices last so det sees a batch of square matrices.
     rows = get_wedge_basis_indices(d, k)
     columns = get_wedge_basis_indices(e, k)
-    # Keep the two k-indices last so that each slice is a square matrix.
     submatrices = gamma_coords[:, rows[:, None, :, None], columns[None, :, None, :]]
-    minors = det(submatrices.reshape(-1, k, k))
-    return submatrices, minors.reshape(n, len(rows), len(columns))
+    return submatrices, det(submatrices)
 
 
 def gamma_02(gamma_coords):
     """
     Pair tensor products one factor at a time.
 
-    Given Γ of shape (n, d, e), the result has shape (n, d², e²).
-    Entry (ij, ab) is Γ(i, a) Γ(j, b), the pairing of dxᵢ ⊗ dxⱼ
-    with dyₐ ⊗ dyᵦ.
+    Parameters
+    ----------
+    gamma_coords : array
+        Coordinate pairings Γ(dxᵢ, dyₐ) at each point.
+        Shape: [n, d, e]
+
+    Returns
+    -------
+    gamma_02 : array
+        Entry (ij, ab) pairs dxᵢ ⊗ dxⱼ with dyₐ ⊗ dyᵦ.
+        Shape: [n, d*d, e*e]
     """
     n, d, e = gamma_coords.shape
+
+    # At point p, multiply Γ(i, a) by Γ(j, b). Group the two x indices
+    # and the two y indices so each pair flattens to one tensor index.
     products = contract("pia,pjb->pijab", gamma_coords, gamma_coords)
     return products.reshape(n, d * d, e * e)
 
@@ -227,9 +245,18 @@ def gamma_02_sym(gamma_coords):
     """
     Pair symmetric tensors stored by their upper triangular entries.
 
-    For Γ of shape (n, d, e) there are d(d+1)/2 rows and e(e+1)/2
-    columns per point. Each off-diagonal entry represents two terms,
-    dxᵢ ⊗ dxⱼ and dxⱼ ⊗ dxᵢ.
+    Parameters
+    ----------
+    gamma_coords : array
+        Coordinate pairings Γ(dxᵢ, dyₐ) at each point.
+        Shape: [n, d, e]
+
+    Returns
+    -------
+    sym_gamma : array
+        Pairings of symmetric basis elements, including both copies of
+        each off-diagonal entry.
+        Shape: [n, d*(d+1)/2, e*(e+1)/2]
     """
     _, d, e = gamma_coords.shape
     i, j = get_symmetric_basis_indices(d).T
@@ -238,5 +265,10 @@ def gamma_02_sym(gamma_coords):
     def pairing(rows, columns):
         return gamma_coords[:, rows[:, None], columns]
 
-    symmetric = (pairing(i, a) * pairing(j, b) + pairing(i, b) * pairing(j, a)) / 2
-    return symmetric * np.where(i == j, 1, 2)[:, None] * np.where(a == b, 1, 2)
+    # Average the two ways of pairing the factors, (i,a)(j,b) and (i,b)(j,a).
+    products = pairing(i, a) * pairing(j, b) + pairing(i, b) * pairing(j, a)
+
+    # Each off-diagonal coefficient represents both orders in the full
+    # tensor. Counting both frames gives multiplicities 1, 2 or 4.
+    multiplicity = np.where(i == j, 1, 2)[:, None] * np.where(a == b, 1, 2)
+    return products * (multiplicity / 2)
