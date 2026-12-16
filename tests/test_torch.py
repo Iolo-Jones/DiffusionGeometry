@@ -94,6 +94,18 @@ def test_automatic_basis(device, train):
         assert x.grad.isfinite().all()
 
 
+def test_automatic_basis_is_reproducible(device):
+    # Without gradients the basis comes from LOBPCG; rebuilding must agree.
+    torch.manual_seed(5)
+    x = torch.rand(300, 2, device=device, dtype=torch.double)
+    spectra = []
+    for seed in (0, 1):
+        torch.manual_seed(seed)  # the solver must not depend on the global seed
+        dg = DG.from_point_cloud(x, n_function_basis=20)
+        spectra.append(dg.laplacian(1).spectrum(eigvals_only=True)[:5])
+    torch.testing.assert_close(spectra[0], spectra[1], rtol=1e-8, atol=1e-10)
+
+
 def test_graph_and_maps(device):
     edges = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]], device=device)
     x = torch.arange(3.0, device=device)[:, None].requires_grad_()
