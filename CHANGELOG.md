@@ -1,5 +1,13 @@
 # Changes for 0.2.0 (unreleased)
 
+## Reproducible trial basis
+
+Building a geometry twice from the same points now gives the same trial
+basis. The eigenfunction solver used to start from a random vector and stop
+at a loose tolerance, so the lowest Hodge eigenvalues of a 4000-point annulus
+could differ by 40–70% between runs. It now converges fully from a fixed
+start. Building the basis takes about 15–50% longer.
+
 ## Changed default for integration
 
 Each observation now contributes **1/n** to an integral. The walk still

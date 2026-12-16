@@ -302,7 +302,11 @@ def compute_eigenfunction_basis(
     # eigenvalues (not the largest |λ|, which can be near -1) and reverse
     # them into increasing energy 1 - λ.
     if n0_eff < n:
-        _, vectors = eigsh(K_sym, n0_eff, which="LA", tol=1e-2)
+        # Converge fully from a fixed start, so the same data gives the same
+        # basis. A random start with a loose tolerance moved low Hodge
+        # eigenvalues by tens of percent between runs.
+        start = np.random.default_rng(0).standard_normal(n)
+        _, vectors = eigsh(K_sym, n0_eff, which="LA", v0=start)
     else:
         _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
 
