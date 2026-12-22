@@ -3,6 +3,8 @@ import pytest
 from scipy.special import comb
 from itertools import combinations
 
+from diffusion_geometry.core.diffusion.carre_du_champ import gamma_compound
+from diffusion_geometry.operators import up_delta_weak
 from tests.helpers import sample_indices, flat_idx_n1Ck, flat_idx_n1d
 
 
@@ -54,3 +56,44 @@ def test_up_delta_weak_k(setup_geom, k):
         assert np.allclose(
             up_delta_weak_computed[np.ix_(I_sel, I_sel)], up_delta_weak_manual_sel
         )
+
+
+@pytest.mark.parametrize("d, k", [(3, 2), (4, 2), (4, 3)])
+@pytest.mark.parametrize("rank", [None, 1])
+def test_up_delta_weak_singular_minors(d, k, rank):
+    """
+    The weak up-Laplacian is a determinant, so it is defined when minors of Γ are singular.
+
+    With orthonormal coordinates every off-diagonal minor vanishes. With rank one
+    all minors of size at least two vanish.
+    """
+    rng = np.random.default_rng(0)
+    n, n1 = 5, 3
+    dx = np.broadcast_to(np.eye(d), (n, d, d))
+    dphi = rng.normal(size=(n, n1, d))
+    if rank is not None:
+        dx, dphi = dx[:, :, :1] + 1.0, dphi[:, :, :1]
+    gamma_coords = dx @ dx.swapaxes(1, 2)
+    gamma_mixed = dx @ dphi.swapaxes(1, 2)
+    gamma_functions = dphi @ dphi.swapaxes(1, 2)
+    measure = np.full(n, 1 / n)
+
+    computed = up_delta_weak(
+        gamma_functions,
+        gamma_mixed,
+        gamma_coords,
+        gamma_compound(gamma_coords, k)[1],
+        gamma_compound(gamma_coords, k - 1)[1],
+        measure,
+        k,
+        n1,
+    )
+
+    Js = [list(J) for J in combinations(range(d), k)]
+    frames = [
+        np.concatenate([dphi[:, [i]], dx[:, J]], axis=1) for i in range(n1) for J in Js
+    ]
+    expected = np.array(
+        [[measure @ np.linalg.det(A @ B.swapaxes(1, 2)) for B in frames] for A in frames]
+    )
+    assert np.allclose(computed, expected)

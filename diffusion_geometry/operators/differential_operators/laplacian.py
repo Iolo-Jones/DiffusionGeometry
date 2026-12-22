@@ -1,15 +1,14 @@
 from opt_einsum import contract
-import numpy as np
 
-from diffusion_geometry.utils.basis_utils import get_wedge_basis_indices
+from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
 def up_delta_weak(
     gamma_functions,
     gamma_mixed,
     gamma_coords,
-    gamma_submatrices,
     compound_matrices,
+    compound_matrices_km1,
     measure,
     k,
     n_coefficients=None,
@@ -20,8 +19,9 @@ def up_delta_weak(
     Δ_up = δ d : Ωᵏ(M) ↦ Ωᵏ(M)
     ⟨ d(φ_i dx_J), d(φ_I dx_{J'}) ⟩ = ∫ g(d(φ_i dx_J), d(φ_I dx_{J'})) dμ
 
-    Evaluation of the Schur determinant formula to save computation:
-    det([[a, b],[c, D]]) = det(D) * (a - b D⁻¹ c)
+    Laplace expansion of the determinant along its first row and column:
+    det([[a, b],[c, D]]) = a det(D) - ∑_{r,s} (-1)^{r+s} b_r c_s det(D without row s, column r)
+    The minors of D are entries of the (k-1)-th compound matrix, so nothing is inverted.
 
     Parameters
     ----------
@@ -34,12 +34,12 @@ def up_delta_weak(
     gamma_coords : array
         Coordinate carré du champ matrices Γ(x_i, x_j).
         Shape: [n, d, d]
-    gamma_submatrices : array
-        Pre-computed submatrices of gamma_coords.
-        Shape: [n, Ck, Ck, k, k]
     compound_matrices : array
-        Pre-computed compound matrices of gamma_coords (determinants of submatrices).
+        Pre-computed k-th compound matrices of gamma_coords. Required for k > 1.
         Shape: [n, Ck, Ck]
+    compound_matrices_km1 : array
+        Pre-computed (k-1)-th compound matrices of gamma_coords. Required for k > 1.
+        Shape: [n, C_{k-1}, C_{k-1}]
     measure : array
         Measure μ.
         Shape: [n]
@@ -67,7 +67,7 @@ def up_delta_weak(
     n1 = n_coefficients
 
     if k == 1:
-        # When k=1, the Schur determinant formula simplifies to the standard
+        # When k=1, this is the standard
         # det([[a, b],[c, d]]) = ad - bc
         # Compute the two terms separately (n1, dim, n1, dim).
 
@@ -89,42 +89,34 @@ def up_delta_weak(
         integral = term1 - term2
         return integral.reshape(n1 * dim, n1 * dim)
 
-    # Schur complement with respect to D (k×k):
-    # For fixed (p, i, I, j, J), with a = Γ_n_[p,i,I] (scalar in (i,I)),
-    # det([[a, b],[c, D]]) = det(D) * (a - b D⁻¹ c).
-    idx_k = get_wedge_basis_indices(dim, k)  # (Ck, k)
+    # children[J, r] is the index of J \ {j_r} among the (k-1)-form basis elements.
+    _, idx_k, children, signs = kp1_children_and_signs(dim, k - 1)
     Ck = idx_k.shape[0]
 
-    # Use pre-computed determinants (compounds) of gamma submatrices
-    D = gamma_submatrices  # (n, Ck, Ck, k, k)
-    detD = compound_matrices  # (n, Ck, Ck)
+    # p: point index, i, I: coefficient function indices, j, J: k-form basis indices,
+    # r, s: terms in the Laplace expansion
 
-    # Build b[p, i, J, r] and c[p, j, s, I] from Γ_mix
-    mixed_lookup = np.take(
-        gamma_mixed[:, :, :n1], idx_k, axis=1)  # (n, Ck, k, n1)
-    # (n, n1, Ck, k) -> [p, i, J, r]
-    b = np.transpose(mixed_lookup, (0, 3, 1, 2))
-    c = mixed_lookup  # (n, Ck, k, n1) -> [p, j, s, I]
-
-    # Solve D_{j,J} * v = c_j for v.
-    # Add J axis and broadcast -> [p, j, J, s, I]
-    c_broadcast = np.broadcast_to(c[:, :, None, :, :], (n, Ck, Ck, k, n1))
-    # (n, Ck, Ck, k, n1) -> [p, j, J, s, I]
-    V = np.linalg.solve(D, c_broadcast)
-
-    # Compute the two terms in the Schur determinant formula (n1, Ck, n1, Ck).
-    detD_measure = detD * measure[:, None, None]  # (n, Ck, Ck)
-
-    # term1: ∫ det(D) a dμ = ∫ Γ(φ_i, φ_I) det(Γ(x_J, x_{J'})) dμ
-    # Shape: (n, n1, n1), (n, Ck, Ck) -> (n1, Ck, n1, Ck)
-    # p: point index, i, I: coefficient function indices, j, J: compound block indices (Ck)
+    # term1: ∫ a det(D) dμ = ∫ Γ(φ_i, φ_I) det(Γ(x_j, x_J)) dμ
+    # Shape: (n), (n, n1, n1), (n, Ck, Ck) -> (n1, Ck, n1, Ck)
     term1 = contract(
-        "piI,pjJ->ijIJ", gamma_functions[:, :n1, :n1], detD_measure)
+        "p,piI,pjJ->ijIJ", measure, gamma_functions[:, :n1, :n1], compound_matrices
+    )
 
-    # term2: ∫ det(D) b D⁻¹ c dμ = ∫ det(D) (Γ(x, φ) D⁻¹ Γ(x, φ)) dμ
-    # Shape: (n, Ck, Ck), (n, n1, Ck, k), (n, Ck, Ck, k, n1) -> (n1, Ck, n1, Ck)
-    # p: point index, j, J: compound block indices, i, I: coefficient function indices, r: inner sum index (k) for V
-    term2 = contract("pjJ,piJr,pjJrI->ijIJ", detD_measure, b, V)
+    # Integrate all products Γ(x_a, φ_i) Γ(x_b, φ_I) det(Γ(x_L, x_K)) at once, for single
+    # coordinates a, b and (k-1)-form indices K, L. The terms of the expansion are entries
+    # of this array, which is much faster than expanding the determinant at each point.
+    # Shape: (n), (n, d, n1), (n, d, n1), (n, C_{k-1}, C_{k-1})
+    #        -> (d, C_{k-1}, d, C_{k-1}, n1, n1)
+    rows = gamma_mixed[:, :, :n1]
+    products = contract(
+        "p,pai,pbI,pLK->aKbLiI", measure, rows, rows, compound_matrices_km1
+    )
+
+    # term2: ∑_{r,s} (-1)^{r+s} ∫ Γ(φ_i, x_{J_r}) Γ(x_{j_s}, φ_I) minor dμ,
+    # where the minor is det(Γ(x_{j \ j_s}, x_{J \ J_r}))
+    # Shape: (Ck, k, Ck, k, n1, n1), (k), (k) -> (n1, Ck, n1, Ck)
+    terms = products[idx_k[:, :, None, None], children[:, :, None, None], idx_k, children]
+    term2 = contract("JrjsiI,r,s->ijIJ", terms, signs, signs)
     integral = term1 - term2
 
     return integral.reshape(n1 * Ck, n1 * Ck)
