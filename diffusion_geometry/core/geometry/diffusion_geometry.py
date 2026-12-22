@@ -627,7 +627,7 @@ class DiffusionGeometry:
                 codomain=self.form_space(k + 1),
                 weak_matrix=self.grad.weak,
             )
-        _, compound_matrices = self.cache.gamma_coords_compound(k)
+        compound_matrices = self.cache.gamma_coords_compound(k)
         weak_matrix = operators.derivative_weak(
             self.triple.function_basis,
             self.cache.gamma_mixed,
@@ -693,10 +693,10 @@ class DiffusionGeometry:
                 codomain=space,
                 weak_matrix=weak_matrix,
             )
-        _, compound_matrices = self.cache.gamma_coords_compound(k)
+        compound_matrices = self.cache.gamma_coords_compound(k)
         compound_matrices_km1 = None
         if k > 1:
-            _, compound_matrices_km1 = self.cache.gamma_coords_compound(k - 1)
+            compound_matrices_km1 = self.cache.gamma_coords_compound(k - 1)
         weak_matrix = operators.up_delta_weak(
             self.cache.gamma_functions,
             self.cache.gamma_mixed,

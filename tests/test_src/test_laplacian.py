@@ -61,7 +61,8 @@ def test_up_delta_weak_k(setup_geom, k):
 @pytest.mark.parametrize("d, k", [(3, 2), (4, 2), (4, 3)])
 @pytest.mark.parametrize("rank", [None, 1])
 def test_up_delta_weak_singular_minors(d, k, rank):
-    """The weak up-Laplacian is a determinant, so it is defined when minors of Γ are singular.
+    """
+    The weak up-Laplacian is a determinant, so it is defined when minors of Γ are singular.
 
     With orthonormal coordinates every off-diagonal minor vanishes. With rank one
     all minors of size at least two vanish.
