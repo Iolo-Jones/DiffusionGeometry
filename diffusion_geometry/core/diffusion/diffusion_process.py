@@ -102,7 +102,7 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
         from .torch_ops import tune_bandwidth
 
         return tune_bandwidth(kernel_entries, epsilons)
-    averages = np.exp(-kernel_entries[..., None] / epsilons).mean(axis=(0, 1))
+    averages = np.array([np.exp(-kernel_entries / epsilon).mean() for epsilon in epsilons])
     slopes = np.diff(np.log(averages)) / np.diff(np.log(epsilons))
     start = slopes.argmax()
     return epsilons[start], 2 * slopes[start]

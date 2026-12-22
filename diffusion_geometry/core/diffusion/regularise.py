@@ -1,6 +1,6 @@
 import numpy as np
 
-from diffusion_geometry._array import namespace
+from diffusion_geometry._array import concatenate, namespace, row_blocks
 
 
 def regularise_diffusion(
@@ -28,9 +28,12 @@ def regularise_diffusion(
         Shape: [n, ...]
     """
     x_flat = x.reshape(kernel.shape[0], -1)
-    nbrs_x = x_flat[nbr_indices]
+    width = kernel.shape[1] * x_flat.shape[1]
     # x_reg(p) = sum_k K(p, k) * x(nbr_k)
-    x_reg_flat = (kernel[:, :, None] * nbrs_x).sum(axis=1)
+    x_reg_flat = concatenate([
+        (kernel[rows, None, :] @ x_flat[nbr_indices[rows]])[:, 0]
+        for rows in row_blocks(len(x_flat), width, x_flat)
+    ])
     return x_reg_flat.reshape(x.shape)
 
 

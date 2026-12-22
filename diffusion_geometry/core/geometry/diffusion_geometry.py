@@ -23,6 +23,7 @@ from diffusion_geometry.core import (
     carre_du_champ_knn,
     knn_graph,
     markov_chain,
+    integrated_energy,
     regularise_diffusion,
 )
 from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
@@ -30,15 +31,6 @@ from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weigh
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
 from .cache import cache_by_degree
-
-
-def _energy_form(kernel, neighbours, bandwidths, use_mean_centres):
-    if is_torch(kernel):
-        from ..diffusion.torch_ops import integrated_energy
-
-        return partial(integrated_energy, kernel=kernel, neighbours=neighbours,
-                       bandwidths=bandwidths, use_mean_centres=use_mean_centres)
-    return None
 
 
 class DiffusionGeometry:
@@ -228,7 +220,10 @@ class DiffusionGeometry:
             function_basis=function_basis,
             measure=measure,
             carre_du_champ=cdc,
-            energy=_energy_form(kernel, nbr_indices, bandwidths, use_mean_centres),
+            energy=partial(
+                integrated_energy, kernel=kernel, neighbours=nbr_indices,
+                bandwidths=bandwidths, use_mean_centres=use_mean_centres,
+            ),
             immersion_coords=immersion_coords,
             data_matrix=data_matrix,
             regularise=regularise,
@@ -458,7 +453,10 @@ class DiffusionGeometry:
             function_basis=function_basis,
             measure=measure,
             carre_du_champ=cdc,
-            energy=_energy_form(kernel, edge_index, bandwidths, use_mean_centres),
+            energy=partial(
+                integrated_energy, kernel=kernel, neighbours=edge_index,
+                bandwidths=bandwidths, use_mean_centres=use_mean_centres,
+            ),
             immersion_coords=immersion_coords,
         )
 
@@ -754,7 +752,7 @@ class DiffusionGeometry:
             )
         gamma_submatrices, compound_matrices = self.cache.gamma_coords_compound(k)
         weak_matrix = operators.up_delta_weak(
-            self.cache.gamma_functions,
+            self.cache.gamma_coefficients(self.n_coefficients),
             self.cache.gamma_mixed,
             self.cache.gamma_coords,
             gamma_submatrices,

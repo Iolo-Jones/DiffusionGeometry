@@ -62,8 +62,11 @@ cloud just for this calculation. The constant trial needs no eigensolve.
   neighbours, the weak function energy uses O(nkm) increments and an
   m × m output. Requesting `dg.cache.gamma_functions` explicitly stores
   all n local m × m pairings.
-- Without supplied trials, a fixed kernel uses sparse LOBPCG when n ≥ 3m.
-  PyTorch lacks a backward pass for sparse LOBPCG. A trainable kernel or
+- High-degree monomials are nearly dependent, so `rcond` discards some of
+  them. Orthonormalise such trials first, for example with
+  `basis = torch.linalg.qr(monomials).Q * n**0.5`.
+- Without supplied trials, a fixed kernel uses sparse Chebyshev subspace
+  iteration when n ≥ 3m. It has no backward pass. A trainable kernel or
   a larger requested fraction of modes uses dense `eigh`, with quadratic
   storage and cubic time. Individual eigenvectors have unstable gradients
   near repeated eigenvalues and can give NaN gradients on disconnected

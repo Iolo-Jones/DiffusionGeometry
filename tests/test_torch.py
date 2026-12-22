@@ -108,6 +108,25 @@ def test_automatic_basis_is_reproducible(device):
     torch.testing.assert_close(spectra[0], spectra[1], rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_automatic_basis_solves_the_eigenproblem(device, dtype):
+    from diffusion_geometry.core.diffusion.torch_ops import leading_eigenvectors
+
+    # A walk on a cycle, whose leading modes come in pairs with small gaps.
+    n, count = 600, 50
+    i = torch.arange(n, device=device)
+    edges = torch.stack((torch.cat((i, i)), torch.cat(((i + 1) % n, (i - 1) % n))))
+    values = torch.full((2 * n,), 0.5, dtype=dtype, device=device)
+    walk = torch.sparse_coo_tensor(edges, values, (n, n)).coalesce()
+    vectors = leading_eigenvectors(walk, count)
+    frequencies = ((torch.arange(count, device=device) + 1) // 2).to(dtype)
+    exact = torch.cos(2 * torch.pi * frequencies / n)
+    tolerance = 200 * torch.finfo(dtype).eps
+    eye = torch.eye(count, dtype=dtype, device=device)
+    torch.testing.assert_close(vectors.T @ vectors, eye, atol=tolerance, rtol=0)
+    torch.testing.assert_close(walk @ vectors, vectors * exact, atol=tolerance, rtol=0)
+
+
 def test_graph_and_maps(device):
     edges = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]], device=device)
     x = torch.arange(3.0, device=device)[:, None].requires_grad_()

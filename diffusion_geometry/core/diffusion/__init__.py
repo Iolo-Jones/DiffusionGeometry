@@ -1,5 +1,6 @@
 from .carre_du_champ import (
     carre_du_champ_knn,
+    integrated_energy,
     carre_du_champ_graph,
     gamma_compound,
     gamma_02,
@@ -32,6 +33,7 @@ from .symmetric_kernel import (
 
 __all__ = [
     "carre_du_champ_knn",
+    "integrated_energy",
     "carre_du_champ_graph",
     "gamma_compound",
     "gamma_02",
