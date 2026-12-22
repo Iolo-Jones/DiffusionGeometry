@@ -76,7 +76,12 @@ def eigenfunctions(kernel, degrees, count):
         symmetric = torch.sparse_coo_tensor(
             kernel.indices(), values, kernel.shape, is_coalesced=True, check_invariants=False
         )
-        _, vectors = torch.lobpcg(symmetric, k=count, largest=True)
+        # Start from a fixed block, so the same data gives the same basis.
+        generator = torch.Generator(device=values.device).manual_seed(0)
+        start = torch.randn(
+            n, count, generator=generator, dtype=values.dtype, device=values.device
+        )
+        _, vectors = torch.lobpcg(symmetric, X=start, largest=True)
     else:
         matrix = scale[:, None] * kernel.to_dense() * scale[None, :]
         _, vectors = torch.linalg.eigh(matrix)
