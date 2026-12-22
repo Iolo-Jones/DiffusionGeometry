@@ -76,17 +76,14 @@ def up_delta_weak(
         # Shape: (n), (n, n1, n1), (n, d, d) -> (n1, d, n1, d)
         # p: point index, i, l: coefficient function indices, k, j: coordinate indices
         term1 = contract(
-            "p,pik,pjl->ijkl", measure, gamma_functions[:,
-                                                        :n1, :n1], gamma_coords
+            "p,pik,pjl->ijkl", measure, gamma_functions[:, :n1, :n1], gamma_coords
         )
 
         # term2: ∫ bc dμ = ∫ Γ(x_l, φ_i) Γ(x_j, φ_I) dμ
         # Shape: (n), (n, d, n1), (n, d, n1) -> (n1, d, n1, d)
         # p: point index, i, k: output/input coeff indices, l, j: coordinate indices
-        term2 = contract(
-            "p,pli,pjk->ijkl", measure, gamma_mixed[:,
-                                                    :, :n1], gamma_mixed[:, :, :n1]
-        )
+        rows = gamma_mixed[:, :, :n1]
+        term2 = contract("p,pli,pjk->ijkl", measure, rows, rows)
         integral = term1 - term2
         return integral.reshape(n1 * dim, n1 * dim)
 

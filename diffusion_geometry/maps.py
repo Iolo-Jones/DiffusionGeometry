@@ -16,7 +16,7 @@ from diffusion_geometry._array import (
 )
 
 from .core import DiffusionGeometry
-from .core.diffusion.carre_du_champ import gamma_02, gamma_02_sym, gamma_compound
+from .core.diffusion.carre_du_champ import compound_matrix, gamma_02, gamma_02_sym
 from .core.diffusion.sparse_walk import SparseWalk
 from .operators import LinearOperator
 from .utils.indices import validate_indices
@@ -176,7 +176,7 @@ class IndexMap:
             raise ValueError("Form degree must fit both coordinate frames.")
         if degree == 0:
             return self.function_pullback()
-        _, minors = gamma_compound(self._coordinate_pairings, degree)
+        minors = compound_matrix(self._coordinate_pairings, degree)
         return self._covariant_pullback(
             self.source.form_space(degree), self.target.form_space(degree), minors
         )

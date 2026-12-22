@@ -2,7 +2,7 @@ from .carre_du_champ import (
     carre_du_champ_knn,
     integrated_energy,
     carre_du_champ_graph,
-    gamma_compound,
+    compound_matrix,
     gamma_02,
     gamma_02_sym,
 )
@@ -35,7 +35,7 @@ __all__ = [
     "carre_du_champ_knn",
     "integrated_energy",
     "carre_du_champ_graph",
-    "gamma_compound",
+    "compound_matrix",
     "gamma_02",
     "gamma_02_sym",
     "knn_graph",

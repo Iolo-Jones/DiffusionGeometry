@@ -11,10 +11,8 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
     d : Ωᵏ(M) ↦ Ωᵏ⁺¹(M)
     ⟨ d(φ_i dx_J), φ_I dx_{J'} ⟩ = ∫ φ_I det(Γ(dφ_i | dx_J, dx_{J'})) dμ
 
-    p: sample points (performing the integration)
-    i, I: coefficient function indices
-    j, J: form component indices (multi-indices)
-    r: terms in the Laplace expansion
+    The determinant is expanded along the row of φ_i, with one term for each
+    index j'_r of J' and its complement J' \\ {j'_r}.
 
     Parameters
     ----------
@@ -54,34 +52,22 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
         n0 = gamma_mixed.shape[2]
         return d0_w.reshape(n1 * d, n0)
 
-    else:
-        # Get cached helper data for Laplace expansion
-        idx_k, idx_kp1, children, signs = kp1_children_and_signs(d, k)
-        Ck, Ckp1 = idx_k.shape[0], idx_kp1.shape[0]
+    # children[J', r] is the index of J' \ {j'_r} among the k-form basis elements.
+    idx_k, idx_kp1, children, signs = kp1_children_and_signs(d, k)
+    Ck, Ckp1 = idx_k.shape[0], idx_kp1.shape[0]
 
-        # Gather tensors needed for the expansion
-        # Γ_mix rows for each (k+1)-form basis element J'
-        # Shape: (n, Ckp1, k+1, n1) -> [p, J', r, i]
-        gamma_rows = gamma_mixed[:, indices(idx_kp1, u), :n1]
+    # Integrate all products φ_I Γ(x_a, φ_i) det(Γ(x_K, x_J)) at once, for single
+    # coordinates a and k-form indices K. Every term of the Laplace expansion is an
+    # entry of this array, which is much faster than expanding at each point.
+    # Shape: (n), (n, n1), (n, d, n1), (n, Ck, Ck) -> (n1, d, Ck, n1, Ck)
+    # p: point index, I: output coeff, a: coordinate, K: k-form index, i, J: input indices
+    products = contract(
+        "p,pI,pai,pKJ->IaKiJ",
+        measure, u[:, :n1], gamma_mixed[:, :, :n1], compound_matrices_k,
+    )
 
-        # Minor determinants det(Γ_coords[rows=J'\{j_r}, cols=J]) gathered via children indices
-        # Shape: (n, Ckp1, k+1, Ck) -> [p, J', r, j]
-        det_minors = compound_matrices_k[:, indices(children, u)]
-
-        # Combined integration and Laplace expansion.
-        # This single contraction sums over p and r to compute the weak matrix:
-        # ⟨ φ_I dx_{J'} , d(φ_i dx_j) ⟩ =
-        # ∫ φ_I ∑_r (-1)^{r+1} Γ(x_{j'_r}, φ_i) det(Γ(x_{J' \setminus \{j'_r\}}, x_j)) dμ
-        #
-        # Shape: (n, n1), (n, Ckp1, k+1, n1), (n, Ckp1, k+1, Ck), (n), (k+1) -> (n1, Ckp1, n1, Ck)
-        # p: point index, I: output coeff index, J: output index (J'), r: Laplace term, i: input coeff, j: input index (J)
-        d_w = contract(
-            "pI,pJri,pJrj,p,r->IJij",
-            u[:, :n1],
-            gamma_rows,
-            det_minors,
-            measure,
-            asarray(signs.copy(), u),
-        )
-
-        return d_w.reshape(n1 * Ckp1, n1 * Ck)
+    # ⟨ d(φ_i dx_J), φ_I dx_{J'} ⟩ = ∑_r (-1)^r products[I, j'_r, J' \ {j'_r}, i, J]
+    # Shape: (n1, Ckp1, k+1, n1, Ck), (k+1) -> (n1, Ckp1, n1, Ck)
+    terms = products[:, indices(idx_kp1, u), indices(children, u)]
+    d_w = contract("ILriJ,r->ILiJ", terms, asarray(signs.copy(), u))
+    return d_w.reshape(n1 * Ckp1, n1 * Ck)

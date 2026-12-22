@@ -5,7 +5,7 @@ import numpy as np
 
 from diffusion_geometry import operators
 from diffusion_geometry._array import namespace
-from diffusion_geometry.core import ImmersedMarkovTriple, gamma_compound
+from diffusion_geometry.core import ImmersedMarkovTriple, compound_matrix
 
 from .geometry_engine import GeometryEngine
 
@@ -142,7 +142,7 @@ class DiffusionGeometryCache(GeometryEngine):
         if k == 1:
             return self.gamma_coords
 
-        return gamma_compound(self.gamma_coords, k)[1]
+        return compound_matrix(self.gamma_coords, k)
 
     @cached_property
     def hessian_functions(self) -> np.ndarray:

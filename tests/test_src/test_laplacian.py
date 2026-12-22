@@ -3,7 +3,7 @@ import pytest
 from scipy.special import comb
 from itertools import combinations
 
-from diffusion_geometry.core.diffusion.carre_du_champ import gamma_compound
+from diffusion_geometry.core.diffusion.carre_du_champ import compound_matrix
 from diffusion_geometry.operators import up_delta_weak
 from tests.helpers import sample_indices, flat_idx_n1Ck, flat_idx_n1d
 
@@ -82,8 +82,8 @@ def test_up_delta_weak_singular_minors(d, k, rank):
         gamma_functions,
         gamma_mixed,
         gamma_coords,
-        gamma_compound(gamma_coords, k)[1],
-        gamma_compound(gamma_coords, k - 1)[1],
+        compound_matrix(gamma_coords, k),
+        compound_matrix(gamma_coords, k - 1),
         measure,
         k,
         n1,
