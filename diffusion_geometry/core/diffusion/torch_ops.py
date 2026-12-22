@@ -151,7 +151,7 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     # Start from a fixed block, so the same data gives the same basis.
     generator = torch.Generator(device=matrix.device).manual_seed(0)
     block = torch.randn(n, width, generator=generator, dtype=matrix.dtype, device=matrix.device)
-    low = 0.0
+    low, error = 0.0, math.inf
     for _ in range(max_iterations):
         # Map [-1, low] to [-1, 1]. Choose the degree to amplify eigenvalue 1
         # by 1/√eps, which keeps the block well conditioned.
@@ -165,8 +165,11 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
         values, rotation = eigh(block.T @ image)
         block, image = block @ rotation, image @ rotation
         residuals = torch.linalg.vector_norm(image - values * block, dim=0)
-        # Rounding errors accumulate with the degree.
-        if residuals[-count:].max() <= max(20, degree) * eps:
+        previous_error, error = error, residuals[-count:].max().item()
+        # Rounding errors accumulate with the degree. They also grow with n, by an
+        # amount that depends on the machine, so stop when a small error stalls.
+        stalled = previous_error / 2 < error < eps**0.5
+        if error <= max(20, degree) * eps or stalled:
             break
         low = min(values[0].item(), 1 - 4 * eps)
     else:

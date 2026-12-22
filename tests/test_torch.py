@@ -407,3 +407,29 @@ def test_small_dense_solves_keep_gradients(device):
 
     x = torch.randn(4, 4, dtype=torch.double, device=device, requires_grad=True)
     assert torch.autograd.gradcheck(lambda a: eigh(a + a.T)[0], x)
+
+
+@pytest.mark.filterwarnings("error:The eigenfunction basis")
+def test_eigensolver_stops_when_rounding_stalls():
+    from diffusion_geometry.core.diffusion.torch_ops import leading_eigenvectors
+
+    class NoisyProducts:
+        """A diagonal matrix whose products have errors well above the tolerance."""
+
+        dtype, device = torch.float32, torch.device("cpu")
+        eigenvalues = torch.linspace(-1, 1, 400)
+        calls = 0
+
+        def __len__(self):
+            return len(self.eigenvalues)
+
+        def __matmul__(self, block):
+            self.calls += 1
+            return self.eigenvalues[:, None] * block + 1e-6 * torch.randn_like(block)
+
+    torch.manual_seed(0)
+    matrix = NoisyProducts()
+    vectors = leading_eigenvectors(matrix, 10)
+    exact = torch.eye(400)[:, -10:].flip(1)
+    torch.testing.assert_close(vectors.abs(), exact, atol=1e-3, rtol=0)
+    assert matrix.calls < 400
