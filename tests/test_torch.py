@@ -375,3 +375,16 @@ def test_complex_signals_on_real_trials(device, kind):
     solution = dg.laplacian(0).shifted_resolvent(shift=0.1)(f)
     recovered = dg.laplacian(0)(solution).coeffs + 0.1 * solution.coeffs
     torch.testing.assert_close(recovered, expected, check_dtype=False)
+
+
+def test_untracked_search_stays_within_its_blocks():
+    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    x = torch.randn(2048, 512, device="cuda")
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    knn_graph(x, 32, block_size=64)
+    # Gathering the coordinates of all neighbours would take 128 MiB.
+    assert torch.cuda.max_memory_allocated() - before < 32 * 1024**2

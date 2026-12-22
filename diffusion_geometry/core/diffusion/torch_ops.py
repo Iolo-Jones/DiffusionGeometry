@@ -63,7 +63,23 @@ def _native_search(x, k, block_size):
     return tuple(torch.cat(parts) for parts in zip(*blocks))
 
 
-def neighbours(x, k, block_size=None):
+def _keops_indices(x, k):
+    """Indices of the k nearest points, fusing distances and selection in KeOps."""
+    if x.device.type not in ("cpu", "cuda"):
+        raise ValueError("KeOps requires a CPU or CUDA tensor")
+    try:
+        from pykeops.torch import LazyTensor
+    except ImportError as exc:
+        raise ImportError("Install diffusion_geometry[keops] to use knn_backend='keops'.") from exc
+
+    queries = LazyTensor(x.contiguous()[:, None, :])
+    candidates = LazyTensor(x.contiguous()[None, :, :])
+    squared = ((queries - candidates) ** 2).sum(-1)
+    backend = "GPU" if x.is_cuda else "CPU"
+    return squared.argKmin(k, dim=1, backend=backend).reshape(len(x), k).long()
+
+
+def neighbours(x, k, block_size=None, *, backend="native"):
     """
     k nearest neighbours of each point, with distances differentiable in x.
 
@@ -74,10 +90,17 @@ def neighbours(x, k, block_size=None):
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
     with torch.no_grad():
-        distances, j = _native_search(x, k, block_size)
-        if not x.requires_grad:
-            # Recomputing the distances would need an [n, k, d] array.
-            return distances, j
+        if backend == "native":
+            distances, j = _native_search(x, k, block_size)
+            if not x.requires_grad:
+                # Recomputing the distances would need an [n, k, d] array.
+                return distances, j
+        elif backend == "keops":
+            if block_size is not None:
+                raise ValueError("knn_block_size applies only to native search")
+            j = _keops_indices(x, k)
+        else:
+            raise ValueError("Expected knn_backend='native' or 'keops'")
     return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
 
 
