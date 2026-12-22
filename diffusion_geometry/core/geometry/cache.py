@@ -1,6 +1,5 @@
 from functools import cached_property, wraps
 from inspect import signature
-from typing import Tuple
 
 import numpy as np
 
@@ -130,19 +129,20 @@ class DiffusionGeometryCache(GeometryEngine):
             )
 
     @cache_by_degree
-    def gamma_coords_compound(self, k: int) -> Tuple[np.ndarray, np.ndarray]:
+    def gamma_coords_compound(self, k: int) -> np.ndarray:
         """
-        Compute and cache the compound matrix of gamma_coords and its determinants.
+        Compound matrix of gamma_coords, the determinants det(Γ(x_J, x_{J'})).
+        Shape: [n, Ck, Ck] where Ck = comb(d, k)
         """
         assert (
             1 <= k <= self.triple.dim
         ), f"Form degree k={k} must be between 1 and {self.triple.dim}"
 
-        # Shape: (n, d, d) -> (n, d, d, 1, 1), (n, d, d)
+        # The 1st compound is the matrix itself.
         if k == 1:
-            return self.gamma_coords[:, :, :, None, None], self.gamma_coords
+            return self.gamma_coords
 
-        return gamma_compound(self.gamma_coords, k)
+        return gamma_compound(self.gamma_coords, k)[1]
 
     @cached_property
     def hessian_functions(self) -> np.ndarray:
