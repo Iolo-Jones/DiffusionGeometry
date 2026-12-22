@@ -32,11 +32,30 @@ def regularise_diffusion(
     return x_reg_flat.reshape(x.shape)
 
 
+def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
+    """
+    Return the map x ↦ x_reg that projects x onto the span of the columns
+    of u, orthogonally in L²(μ). Precomputes everything that does not depend on x.
+
+    With W = diag(μ), the projection is u (u* W u)⁺ u* W = u pinv(√W u) √W.
+    The pseudo-inverse handles bases that are not orthonormal for μ, or are
+    linearly dependent.
+    """
+    root = np.sqrt(measure)[:, None]
+    dual = np.linalg.pinv(root * u) * root.T  # [n0, n]
+
+    def project(x):
+        x_flat = x.reshape(u.shape[0], -1)
+        return (u @ (dual @ x_flat)).reshape(x.shape)
+
+    return project
+
+
 def regularise_bandlimit(
     x: np.ndarray, u: np.ndarray, measure: np.ndarray
 ) -> np.ndarray:
     """
-    Regularise x by projecting onto the first n_coefficients coefficient functions.
+    Regularise x by projecting onto the span of the coefficient functions.
 
     Parameters
     ----------
@@ -56,10 +75,4 @@ def regularise_bandlimit(
         Bandlimited signal.
         Shape: [n, ...]
     """
-    x_flat = x.reshape(u.shape[0], -1)
-    # coeffs = ⟨u, x⟩_measure = u.T @ (measure * x)
-    coeffs = u.conj().T @ (measure[:, None] * x_flat)
-    # x_reg = u @ coeffs
-    x_reg_flat = u @ coeffs
-
-    return x_reg_flat.reshape(x.shape)
+    return bandlimit_projection(u, measure)(x)

@@ -164,8 +164,9 @@ class BaseTensorSpace:
     @cached_property
     def _is_orthonormal(self) -> bool:
         """Check if the Gram matrix is approximately the identity matrix."""
-        eye = np.eye(self.gram.shape[0], dtype=self.gram.dtype)
-        return np.allclose(self.gram, eye, atol=1e-10)
+        gram = self.gram
+        eye = np.eye(gram.shape[0], dtype=gram.dtype)
+        return np.allclose(gram, eye, atol=1e-12, rtol=1e-12)
 
     @cached_property
     def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:

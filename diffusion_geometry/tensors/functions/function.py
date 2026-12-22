@@ -74,36 +74,51 @@ class Function(Tensor):
 
     @classmethod
     def from_pointwise_basis(
-        cls, data: np.ndarray, dg: "DiffusionGeometry"
+        cls,
+        data: np.ndarray,
+        dg: "DiffusionGeometry",
+        *,
+        method="cutoff",
+        cutoff=None,
+        alpha=None,
     ) -> "Function":
         """
-        Create function from pointwise values at sample points.
+        Fit sample values f by a linear combination ∑ᵢ cᵢ φᵢ.
+
+        The fit measures squared error with the integration weights of dg.
+        With a single constant basis function, ordinary least squares gives
+        the weighted mean of the observations.
 
         Parameters
         ----------
-        data : ndarray
-            Function values with shape (..., n) where n is the number of points.
+        data : ndarray, shape (..., n)
+            One function value per sample point, or a batch of such signals.
         dg : DiffusionGeometry
-            The diffusion geometry instance.
+            Geometry supplying the n sample weights and the basis {φᵢ}.
+        method : {"cutoff", "tikhonov", "direct"}
+            Cutoff omits poorly resolved directions in the basis.
+            Tikhonov adds α‖c‖² to the squared error. Direct fits all
+            directions and requires linearly independent basis functions.
+        cutoff : float, optional
+            Keep Gram eigenvalues above this threshold (default dg.rcond).
+        alpha : float, optional
+            Positive coefficient penalty required for Tikhonov.
 
         Returns
         -------
         Function
-            The function in coefficient form.
+            Fitted function with coefficients of shape (..., dg.n_function_basis).
+            Use to_pointwise_basis() to evaluate the fit at the sample points.
         """
         data = np.asarray(data)
         assert (
-            data.shape[-1] == dg.n
+            data.shape[-1:] == (dg.n,)
         ), f"Function data must have last dimension {dg.n}, got {data.shape}"
 
-        # Use shared helper with basis_count=dg.n_function_basis.
-        # Function data has shape (..., n), helper expects (..., n, components)
-        # So we add a dummy component dimension.
-        data_expanded = data[..., np.newaxis]
+        # The shared fitting routine treats a scalar as a field with one component.
         coeffs = _from_pointwise_basis(
-            data_expanded, dg.function_space, basis_count=dg.n_function_basis
+            data[..., None], dg.function_space, method=method, cutoff=cutoff, alpha=alpha
         )
-
         return dg.function_space.wrap(coeffs)
 
     # -------------------------------------------------------------------------
