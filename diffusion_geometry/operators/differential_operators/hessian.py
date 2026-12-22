@@ -67,7 +67,7 @@ def hessian_coords(coords, gamma_coords, cdc):
     H = 0.5 * (
         gamma_composed  # Γ(x_i, Γ(x_j, x_k))
         + gamma_composed.transpose((0, 2, 1, 3))  # Γ(x_j, Γ(x_i, x_k))
-        - gamma_composed.transpose((0, 3, 1, 2))  # Γ(x_k, Γ(x_i, x_j))
+        - gamma_composed.transpose((0, 2, 3, 1))  # Γ(x_k, Γ(x_i, x_j))
     )
 
     return H
