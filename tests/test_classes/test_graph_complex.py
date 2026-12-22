@@ -113,3 +113,24 @@ def test_invalid_inputs_and_empty_edge_space():
         graph.codifferential(0)
     with pytest.raises(ValueError):
         graph.laplacian(3)
+
+
+def test_stored_zeros_are_not_edges():
+    a = sparse.coo_matrix(([0.0], ([0], [1])), shape=(2, 2))
+    graph = GraphComplex.from_adjacency(a)
+    assert graph.edges.shape == (0, 2)
+    np.testing.assert_allclose(graph.weights[0], [0.5, 0.5])
+
+
+def test_repeated_integer_weights_do_not_overflow():
+    weights = np.array([200, 200, 144], dtype=np.uint8)
+    a = sparse.coo_matrix((weights, ([0, 0, 0], [1, 1, 2])), shape=(3, 3))
+    walk = SparseWalk(a, adjacency=True)
+    np.testing.assert_allclose(walk.generator([0.0, 0.0, 1.0], rows=[0]), [144 / 544])
+
+
+def test_repeated_entries_leave_the_input_unchanged():
+    a = sparse.csr_matrix((np.array([1.0, 2.0, 3.0]), [1, 1, 0], [0, 2, 3]), shape=(2, 2))
+    SparseWalk(a, adjacency=True)
+    np.testing.assert_array_equal(a.data, [1, 2, 3])
+    np.testing.assert_array_equal(a.indices, [1, 1, 0])

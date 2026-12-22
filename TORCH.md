@@ -89,7 +89,9 @@ and gradient checks. CUDA cases run when available. Run
 
 Install `python -m pip install -e '.[keops]'` with a C++ compiler and,
 for GPU execution, a compatible CUDA toolkit. Select the search explicitly
-on a CPU or CUDA point cloud.
+on a CPU or CUDA point cloud. If the first GPU call reports
+`cannot find -lnvrtc`, add the toolkit to the compiler paths, for example
+`LIBRARY_PATH=/usr/local/cuda/lib64 CPATH=/usr/local/cuda/include`.
 
 ```python
 dg = DiffusionGeometry.from_point_cloud(

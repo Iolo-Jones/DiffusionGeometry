@@ -15,7 +15,14 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse import linalg as sparse_linalg
 
-from diffusion_geometry._array import eye, is_torch, namespace
+from diffusion_geometry._array import (
+    asarray,
+    eye,
+    is_complex,
+    is_torch,
+    namespace,
+    promote_for_signal,
+)
 
 
 def _max_abs(matrix):
@@ -150,7 +157,8 @@ class _CheckedEnergy:
 
 
 class ShiftedResolvent(_CheckedEnergy):
-    """Factor H + θI once and reuse it for solves and low eigenmodes.
+    """
+    Factor H + θI once and reuse it for solves and low eigenmodes.
 
     Parameters
     ----------
@@ -187,7 +195,8 @@ class ShiftedResolvent(_CheckedEnergy):
             ) from error
 
     def __call__(self, tensor):
-        """Solve (A + θI)u = f in the retained space.
+        """
+        Solve (A + θI)u = f in the retained space.
 
         Parameters
         ----------
@@ -208,12 +217,15 @@ class ShiftedResolvent(_CheckedEnergy):
         # One right side per column. Take inner products with Q, solve
         # (H + θI)y = Q*Gf, then lift u = Qy back to the original trials.
         columns = coefficients.reshape(-1, self.space.dim).T
-        load = self.basis.conj().T @ (self.gram @ columns)
-        if not is_torch(load) and np.iscomplexobj(load) and not np.iscomplexobj(self.reduced):
-            solution = self._solve(load.real) + 1j * self._solve(load.imag)
+        weighted = promote_for_signal(self.gram, columns) @ columns
+        load = promote_for_signal(self.basis, columns).conj().T @ weighted
+        if is_complex(load) and not is_complex(self.reduced):
+            # The factor is real, so solve for each part in its precision.
+            real, imag = asarray(load.real, self.reduced), asarray(load.imag, self.reduced)
+            solution = self._solve(real) + 1j * self._solve(imag)
         else:
             solution = self._solve(load)
-        lifted = self.basis @ solution
+        lifted = promote_for_signal(self.basis, solution) @ solution
         return self.space.wrap(lifted.T.reshape(coefficients.shape))
 
     def _lowest_modes(self, k):
@@ -232,7 +244,8 @@ class ShiftedResolvent(_CheckedEnergy):
         return 1 / gains[order] - self.shift, modes[:, order]
 
     def spectrum(self, *, k=None, eigvals_only=False, return_info=False):
-        """Return the k lowest eigenvalues of A in ascending order.
+        """
+        Return the k lowest eigenvalues of A in ascending order.
 
         Arguments and results match LinearOperator.spectrum with
         method="shift_invert". The factorisation and shift are reused.

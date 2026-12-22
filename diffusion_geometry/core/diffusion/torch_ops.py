@@ -19,8 +19,8 @@ def tune_bandwidth(entries, grid):
     return pair[0], 2 * slope
 
 
-def _native_indices(x, k, block_size):
-    """Indices of the k nearest points, comparing a block of query rows at a time."""
+def _native_search(x, k, block_size):
+    """Distances and indices of the k nearest points, for a block of query rows at a time."""
     if block_size is None:
         # Keep the distance table within 64 MiB, down to a single query.
         block_size = max(1, (64 * 1024**2) // (len(x) * x.element_size()))
@@ -28,11 +28,12 @@ def _native_indices(x, k, block_size):
         raise ValueError("knn_block_size must be positive")
     # Direct differences keep close neighbours distinguishable even
     # when one far-away point dominates the diameter of the cloud.
-    return torch.cat([
+    blocks = [
         torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
-        .topk(k, largest=False).indices
+        .topk(k, largest=False)
         for queries in x.split(block_size)
-    ])
+    ]
+    return torch.cat([b.values for b in blocks]), torch.cat([b.indices for b in blocks])
 
 
 def _keops_indices(x, k):
@@ -63,7 +64,10 @@ def neighbours(x, k, block_size=None, *, backend="native"):
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
     with torch.no_grad():
         if backend == "native":
-            j = _native_indices(x, k, block_size)
+            distances, j = _native_search(x, k, block_size)
+            if not x.requires_grad:
+                # Recomputing the distances would need an [n, k, d] array.
+                return distances, j
         elif backend == "keops":
             if block_size is not None:
                 raise ValueError("knn_block_size applies only to native search")
@@ -80,6 +84,7 @@ def symmetric_degrees(j, p):
 
 
 def symmetric_kernel(j, p):
+    """Sparse K = (P + Pᵀ)/2 and its row sums, as in build_symmetric_kernel_matrix."""
     n = len(p)
     i = torch.arange(n, device=p.device)[:, None].expand_as(j)
     edges = torch.stack((i.flatten(), j.flatten()))
@@ -111,7 +116,8 @@ def eigenfunctions(kernel, degrees, count):
 
 
 def _grouped_products(rows, left, right, n, sorted_rows):
-    """Sum outer products by row without an edge × F × H temporary.
+    """
+    Sum outer products by row without an edge × F × H temporary.
 
     Pack consecutive edges of a row into groups of the average degree.
     Each row wastes less than one group, even next to a high-degree hub.

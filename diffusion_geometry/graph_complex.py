@@ -111,6 +111,8 @@ class GraphComplex:
         walk = SparseWalk(adjacency, adjacency=True)
         n = adjacency.shape[0]
         i, j, a = sparse_entries(adjacency)
+        # A stored zero is not an edge, so its transpose may be missing.
+        i, j, a = i[a != 0], j[a != 0], a[a != 0]
         transpose = find_sorted(i * n + j, j * n + i)
         if transpose is None or (a[transpose] != a).any():
             raise ValueError("Expected symmetric adjacency")

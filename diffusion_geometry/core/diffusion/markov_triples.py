@@ -33,7 +33,8 @@ class MarkovTriple:
             measure: Array of shape (n,) containing pointwise integration
                 weights / stationary measure values.
             carre_du_champ: Callable implementing Γ(f, h) for arrays f
-                and h with leading point axis n. Pairs every component of f with each component of h.
+                and h with leading point axis n. Pairs every component of f
+                with each component of h.
             regularise: Optional callable that maps an input array to a
                 regularised array of the same shape.
         """
