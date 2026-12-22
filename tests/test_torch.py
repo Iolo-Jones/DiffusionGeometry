@@ -47,6 +47,8 @@ def test_point_cloud_matches_numpy(device, width, smoothing):
         yield g.grad(f).coeffs
         yield g.d(1).weak
         yield g.hessian.weak
+        yield g.levi_civita.weak
+        yield g.sectional_curvature(g.grad(f[0]), g.grad(f[1]))
         yield g.form_space(2).gram
         yield g.tensor02sym_space.gram
         yield g.laplacian(1).weak
@@ -314,3 +316,7 @@ def test_complex_signals_on_real_trials(device, kind):
     torch.testing.assert_close(dg.function(values).coeffs, expected, check_dtype=False)
     applied = dg.laplacian(0)(f)
     torch.testing.assert_close(applied.coeffs, expected - expected.flip(0), check_dtype=False)
+    # (Δ + θ) undoes the shifted solve on the real and imaginary parts.
+    solution = dg.laplacian(0).shifted_resolvent(shift=0.1)(f)
+    recovered = dg.laplacian(0)(solution).coeffs + 0.1 * solution.coeffs
+    torch.testing.assert_close(recovered, expected, check_dtype=False)

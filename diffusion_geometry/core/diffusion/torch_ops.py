@@ -54,6 +54,7 @@ def symmetric_degrees(j, p):
 
 
 def symmetric_kernel(j, p):
+    """Sparse K = (P + Pᵀ)/2 and its row sums, as in build_symmetric_kernel_matrix."""
     n = len(p)
     i = torch.arange(n, device=p.device)[:, None].expand_as(j)
     edges = torch.stack((i.flatten(), j.flatten()))
@@ -85,7 +86,8 @@ def eigenfunctions(kernel, degrees, count):
 
 
 def _grouped_products(rows, left, right, n, sorted_rows):
-    """Sum outer products by row without an edge × F × H temporary.
+    """
+    Sum outer products by row without an edge × F × H temporary.
 
     Pack consecutive edges of a row into groups of the average degree.
     Each row wastes less than one group, even next to a high-degree hub.

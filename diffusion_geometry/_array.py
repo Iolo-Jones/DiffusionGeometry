@@ -7,11 +7,13 @@ from scipy import sparse
 
 
 def is_torch(x):
+    """Whether x is a torch tensor, without importing torch."""
     torch = sys.modules.get("torch")
     return torch is not None and isinstance(x, torch.Tensor)
 
 
 def namespace(x):
+    """The module, torch or numpy, whose functions act on x."""
     return sys.modules["torch"] if is_torch(x) else np
 
 
@@ -51,12 +53,14 @@ def indices(x, like):
 
 
 def eye(n, like):
+    """Identity matrix with the dtype and device of like."""
     if is_torch(like):
         return namespace(like).eye(n, device=like.device, dtype=like.dtype)
     return np.eye(n, dtype=like.dtype)
 
 
 def sqrt_nonnegative(x):
+    """Square root of x, sending small negative rounding errors to zero."""
     if is_torch(x):
         return x.clamp_min(0).sqrt()
     return np.sqrt(np.maximum(x, 0))
@@ -107,7 +111,8 @@ def sort_rows(x):
 
 
 def sparse_matrix(rows, cols, values, shape):
-    """Sparse matrix with entries values[e] at (rows[e], cols[e]), summing repeats.
+    """
+    Sparse matrix with entries values[e] at (rows[e], cols[e]), summing repeats.
 
     Returns SciPy CSR for NumPy input and a coalesced torch COO tensor otherwise.
     """
@@ -131,9 +136,10 @@ def sparse_entries(matrix):
         matrix = matrix.to_sparse_coo().coalesce()
         rows, cols = matrix.indices()
         return rows, cols, matrix.values()
-    matrix = sparse.csr_matrix(matrix)
     if matrix.dtype.kind in "biu":
         matrix = matrix.astype(float)
+    # Copy, because summing repeats would otherwise edit the caller's matrix.
+    matrix = sparse.csr_matrix(matrix, copy=True)
     matrix.sum_duplicates()
     coo = matrix.tocoo()
     return coo.row.astype(np.intp), coo.col.astype(np.intp), coo.data
@@ -149,4 +155,5 @@ def find_sorted(keys, query):
 
 
 def is_complex(x):
+    """Whether x has a complex dtype."""
     return x.is_complex() if is_torch(x) else np.iscomplexobj(x)
