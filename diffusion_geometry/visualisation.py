@@ -1,6 +1,5 @@
 from __future__ import annotations
 import numpy as np
-from opt_einsum import contract
 import plotly
 import plotly.graph_objects as go
 import plotly.figure_factory as ff
@@ -477,29 +476,20 @@ def hodge_star_2_form(omega, orientation: int = +1) -> np.ndarray:
     """
     if omega.ndim != 3:
         raise ValueError("omega must have shape (n, d, d)")
-    n, d, _ = omega.shape
+    d = omega.shape[1]
 
     if orientation not in (+1, -1):
         raise ValueError("orientation must be +1 or -1")
 
-    # --- 2D case: *ω is a scalar function ---
+    # Remove any symmetric part left by rounding.
+    omega = orientation * (omega - omega.swapaxes(1, 2)) / 2
     if d == 2:
-        # (*ω) = (1/2) ε^{ij} ω_ij = ω_12 for ε^{12}=+1
-        star = -orientation * 0.5 * (omega[:, 0, 1] - omega[:, 1, 0])
-        return star  # (n,)
-
-    # --- 3D case: *ω is an axial vector field ---
-    elif d == 3:
-        eps = np.zeros((3, 3, 3), dtype=omega.dtype)
-        # Levi-Civita symbol (right-handed)
-        eps[0, 1, 2] = eps[1, 2, 0] = eps[2, 0, 1] = +1
-        eps[0, 2, 1] = eps[2, 1, 0] = eps[1, 0, 2] = -1
-        # v^i = (1/2) ε^{ijk} ω_{jk}
-        star = -orientation * 0.5 * contract("ijk,njk->ni", eps, omega)
-        return star  # (n,3)
-
-    else:
-        raise ValueError("Only 2D and 3D cases are supported for 2-forms.")
+        # *(dx ∧ dy) = 1
+        return omega[:, 0, 1]
+    if d == 3:
+        # *(dy ∧ dz) = dx, *(dz ∧ dx) = dy, *(dx ∧ dy) = dz
+        return np.stack([omega[:, 1, 2], omega[:, 2, 0], omega[:, 0, 1]], axis=1)
+    raise ValueError("Only 2D and 3D cases are supported for 2-forms.")
 
 
 def plot_2form_2d(
@@ -514,6 +504,9 @@ def plot_2form_2d(
     """
     Visualise 2-forms in 2D as filled circles centered at `points`,
     with no outlines.
+
+    Positive multiples of dx ∧ dy, such as dα for an anticlockwise vortex α,
+    take the upper end of the colorscale (red). Negative ones take the lower (blue).
     """
     points = np.asarray(points, float)
     matrices = np.asarray(matrices, float)
@@ -530,29 +523,29 @@ def plot_2form_2d(
         amax = 1.0
 
     t = 0.5 + 0.5 * (star / amax)
-    r_scale = np.abs(star) / amax if magnitude_scaling else 1.0
+    r_scale = np.abs(star) / amax if magnitude_scaling else np.ones_like(star)
     radii = radius * r_scale
 
     # --- Circle geometry ---
     theta = np.linspace(0, 2 * np.pi, int(max(3, n_circle)), endpoint=False)
     unit_circle = np.stack([np.cos(theta), np.sin(theta)], axis=1)
 
-    fig = go.Figure()
-    for p, rad, ti in zip(points, radii, t):
-        circle = p + rad * unit_circle
-        fill_col = plotly.colors.sample_colorscale(colorscale, [ti])[0]
-        fig.add_trace(
-            go.Scatter(
-                x=circle[:, 0],
-                y=circle[:, 1],
-                mode="lines",
-                fill="toself",
-                line=dict(color="rgba(0,0,0,1)", width=0.0),  # no outline
-                fillcolor=fill_col,
-                opacity=float(opacity),
-                showlegend=False,
-            )
+    # Each circle has its own colour, so it needs its own trace.
+    circles = points[:, None] + radii[:, None, None] * unit_circle  # (n, n_circle, 2)
+    colours = plotly.colors.sample_colorscale(colorscale, list(t))
+    fig = go.Figure([
+        go.Scatter(
+            x=circle[:, 0],
+            y=circle[:, 1],
+            mode="lines",
+            fill="toself",
+            line=dict(color="rgba(0,0,0,1)", width=0.0),  # no outline
+            fillcolor=colour,
+            opacity=float(opacity),
+            showlegend=False,
         )
+        for circle, colour in zip(circles, colours)
+    ])
 
     clean_fig(fig)
     return fig
@@ -572,6 +565,8 @@ def plot_2form_3d(
     Each vector defines:
         • +offset disk (positive side)
         • -offset disk (negative side)
+    The positive side is the one from which the form turns anticlockwise. Seen
+    from +z, dx ∧ dy has the same colour as in plot_2form_2d.
     Colour is taken from the colorscale according to |v|/max|v|:
         smallest → middle colour, largest → extreme ends (blue/red).
 
@@ -629,14 +624,13 @@ def plot_2form_3d(
     front = np.concatenate([points[:, None, :] + offset_vec, rim + offset_vec], axis=1)
     back = np.concatenate([points[:, None, :] - offset_vec, rim - offset_vec], axis=1)
 
-    # === triangulation indices (same for all disks) ===
+    # === triangulation (same for all disks): centre, rim vertex, next rim vertex ===
     n_vert = n_circle + 1
-    I, J, K = [], [], []
-    for b in np.arange(0, n * n_vert, n_vert):
-        ring = np.arange(b + 1, b + n_circle + 1)
-        I.extend(np.repeat(b, n_circle))
-        J.extend(ring)
-        K.extend(np.roll(ring, -1))
+    centres = n_vert * np.arange(n)[:, None]
+    ring = 1 + np.arange(n_circle)
+    I = np.repeat(centres, n_circle)
+    J = (centres + ring).ravel()
+    K = (centres + np.roll(ring, -1)).ravel()
 
     # === colour intensity along colourscale ===
     # map |v|/max|v| -> [0.5,1] for front, [0,0.5] for back
@@ -683,6 +677,7 @@ def plot_3form_3d(
 ):
     """
     Visualise 3-forms in 3D as variable-size/colour markers using plot_scatter_3d.
+    Positive multiples of dx ∧ dy ∧ dz take the upper end of the colorscale (red).
     Points are ordered by distance from the camera (furthest first) to ensure
     correct rendering order.
     """
@@ -697,7 +692,7 @@ def plot_3form_3d(
         raise ValueError("tensors must have shape (n,3,3,3)")
 
     # Extract scalar component ω_{012}
-    values = -tensors[:, 0, 1, 2]
+    values = tensors[:, 0, 1, 2]
     colour = values
 
     # Determine sizes
