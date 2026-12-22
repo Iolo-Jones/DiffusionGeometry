@@ -29,6 +29,7 @@ pip install -e .
 - **threadpoolctl**: Sharing work between CPU threads.
 - **torch**: (Optional) GPUs and gradients, see [TORCH.md](TORCH.md).
 - **pykeops**: (Optional) Faster exact neighbour search on large point clouds.
+- **plotly**: (Optional) Interactive figures.
 - **pytest**: (Optional) For running tests.
 
 ## Quick Start
