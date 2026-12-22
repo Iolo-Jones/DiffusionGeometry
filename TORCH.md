@@ -50,9 +50,11 @@ cloud just for this calculation. The constant trial needs no eigensolve.
 
 ## Where the work goes
 
-- The exact neighbour search compares all pairs in row blocks. It uses
-  quadratic time and a temporary distance table of at most about 64 MiB by
-  default. Set `knn_block_size` in query rows to tune it. Pass precomputed
+- The exact neighbour search uses a tree on the CPU for data on the CPU, and
+  for at least 10,000 points in up to 4 dimensions on the GPU. Otherwise the
+  GPU compares all pairs in row blocks. This takes quadratic time and a
+  temporary distance table of at most about 64 MiB by default. Set
+  `knn_block_size` in query rows to tune it. Pass precomputed
   neighbours and differentiable distances to `from_knn_graph` to reuse a
   graph or use another search engine.
 - Gradients follow the selected distances. Neighbour identities and the
@@ -66,7 +68,8 @@ cloud just for this calculation. The constant trial needs no eigensolve.
   them. Orthonormalise such trials first, for example with
   `basis = torch.linalg.qr(monomials).Q * n**0.5`.
 - Without supplied trials, a fixed kernel uses sparse Chebyshev subspace
-  iteration when n ≥ 3m. It has no backward pass. A trainable kernel or
+  iteration when n ≥ 3m, after numbering nearby points consecutively so that
+  the products read memory in order. It has no backward pass. A trainable kernel or
   a larger requested fraction of modes uses dense `eigh`, with quadratic
   storage and cubic time. Individual eigenvectors have unstable gradients
   near repeated eigenvalues and can give NaN gradients on disconnected

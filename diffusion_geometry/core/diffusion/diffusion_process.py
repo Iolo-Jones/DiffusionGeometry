@@ -19,7 +19,7 @@ def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None,
     knn_kernel : int
         Number of nearest neighbors for the graph.
     block_size : int, optional
-        Query rows per block for native torch search.
+        Query rows per block when comparing all pairs of points on the GPU.
     backend : {"native", "keops"}
         Use the default search for the input array or opt into PyKeOps
         for torch tensors.

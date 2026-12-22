@@ -8,7 +8,9 @@ import torch
 from scipy import sparse
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 
-from diffusion_geometry._array import eigh, indices, to_numpy
+from diffusion_geometry._array import asarray, eigh, indices, to_numpy
+
+from .diffusion_process import cpu_neighbours
 
 
 def tune_bandwidth(entries, grid):
@@ -95,15 +97,17 @@ def neighbours(x, k, block_size=None, *, backend="native"):
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
     with torch.no_grad():
-        if backend == "native" and x.is_cuda:
-            distances, j = _native_search(x, k, block_size)
+        if backend == "native":
+            # A tree on the CPU beats comparing all pairs on the GPU for many points in
+            # low dimension, for example 0.2 s against 1.9 s for 100,000 points in 3D.
+            if not x.is_cuda or (x.shape[1] <= 4 and n >= 10_000):
+                distances, j = cpu_neighbours(to_numpy(x), k)
+                distances, j = asarray(distances, x), indices(j, x)
+            else:
+                distances, j = _native_search(x, k, block_size)
             if not x.requires_grad:
                 # Recomputing the distances would need an [n, k, d] array.
                 return distances, j
-        elif backend == "native":
-            from .diffusion_process import cpu_neighbours
-
-            j = torch.from_numpy(cpu_neighbours(x.numpy(), k)[1])
         elif backend == "keops":
             if block_size is not None:
                 raise ValueError("knn_block_size applies only to native search")
