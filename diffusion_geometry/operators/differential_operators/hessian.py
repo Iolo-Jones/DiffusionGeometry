@@ -1,6 +1,6 @@
 from opt_einsum import contract
 
-from diffusion_geometry._array import indices
+from diffusion_geometry._array import indices, integrate
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices
 
 
@@ -106,7 +106,7 @@ def hessian_02_weak(u, hessian_matrix, measure, n_coefficients):
     # ⟨ H(φ_I), φ_i dx_j ⊗ dx_k ⟩ = ∫ φ_i H(φ_I)(∇x_j, ∇x_k) dμ
     # Shape: (n, d, d, n0), (n, n1), (n) -> (d, d, n1, n0)
     # p: point index, j, k: coord indices, I: input coeff index, i: test coeff index
-    H_w = contract(
+    H_w = integrate(
         "pjkI,pi,p->ijkI", hessian_matrix, u[:, :n1], measure
     )  # [n1, d, d, n0]
 
@@ -157,7 +157,7 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
     # ⟨ H(φ_I), φ_i dx_{S} ⟩ = ∫ φ_i H_{sym}(φ_I)_S dμ
     # Shape: (n, d_sym, n0), (n, n1), (n) -> (n1, d_sym, n0)
     # p: point index, S: symmetric basis index, I: input coeff index, i: test coeff index
-    H_sym = contract("pSI,pi,p->iSI", hessian_matrix_sym, u[:, :n1], measure)
+    H_sym = integrate("pSI,pi,p->iSI", hessian_matrix_sym, u[:, :n1], measure)
 
     return H_sym.reshape(n1 * d_sym, n0)
 

@@ -1,9 +1,11 @@
 import numpy as np
 import pytest
+from opt_einsum import contract
 from threadpoolctl import threadpool_limits
 
-from diffusion_geometry._array import _blas, map_blocks, map_rows
+from diffusion_geometry._array import _blas, integrate, map_blocks, map_rows
 from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_knn
+from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
 
 WIDTH = 2 * 1024**2 // 8 // 100  # 100 rows of float64 fill a block
 
@@ -44,3 +46,21 @@ def test_threads_do_not_change_gamma():
         with threadpool_limits(threads, user_api="blas"):
             results.append(carre_du_champ_knn(f, f, kernel, neighbours))
     np.testing.assert_allclose(*results, rtol=1e-12, atol=1e-15)
+
+
+def test_integrate_equals_one_contraction():
+    rng = np.random.default_rng(2)
+    factors = [rng.normal(size=(3000,) + shape) for shape in [(), (20,), (3, 20), (3, 3)]]
+    equation = "p,pi,paj,pbc->iajbc"
+    np.testing.assert_allclose(integrate(equation, *factors), contract(equation, *factors))
+
+
+@pytest.mark.parametrize("dim", [2, 8, 9, 20])
+def test_nearest_neighbours_in_low_and_high_dimension(dim):
+    x = np.random.default_rng(3).normal(size=(300, dim))
+    distances, neighbours = knn_graph(x, 10)
+    table = np.linalg.norm(x[:, None] - x, axis=-1)
+    np.testing.assert_allclose(distances, np.sort(table)[:, :10], atol=1e-6)
+    np.testing.assert_allclose(np.take_along_axis(table, neighbours, 1), distances, atol=1e-6)
+    with pytest.raises(ValueError):
+        knn_graph(x[:9], 10)

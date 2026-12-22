@@ -1,6 +1,6 @@
 from opt_einsum import contract
 
-from diffusion_geometry._array import asarray, indices
+from diffusion_geometry._array import asarray, indices, integrate
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
@@ -48,7 +48,7 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
         # ⟨ φ_i dx_j, d φ_I ⟩ = ∫ φ_i Γ(x_j, φ_I) dμ
         # Shape: (n, n1), (n, d, n0), (n) -> (n1, d, n0)
         # p: point index, i: output coeff index (φ_i), j: coord index, I: input coeff index (φ_I)
-        d0_w = contract("pi,pjI,p->ijI", u[:, :n1], gamma_mixed, measure)
+        d0_w = integrate("pi,pjI,p->ijI", u[:, :n1], gamma_mixed, measure)
         n0 = gamma_mixed.shape[2]
         return d0_w.reshape(n1 * d, n0)
 
@@ -61,7 +61,7 @@ def derivative_weak(u, gamma_mixed, compound_matrices_k, measure, k, n_coefficie
     # entry of this array, which is much faster than expanding at each point.
     # Shape: (n), (n, n1), (n, d, n1), (n, Ck, Ck) -> (n1, d, Ck, n1, Ck)
     # p: point index, I: output coeff, a: coordinate, K: k-form index, i, J: input indices
-    products = contract(
+    products = integrate(
         "p,pI,pai,pKJ->IaKiJ",
         measure, u[:, :n1], gamma_mixed[:, :, :n1], compound_matrices_k,
     )

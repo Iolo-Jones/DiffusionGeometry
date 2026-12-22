@@ -5,13 +5,20 @@ from typing import TYPE_CHECKING
 import numpy as np
 from opt_einsum import contract
 
-from diffusion_geometry._array import eye, is_torch, namespace, promote_for_signal
+from diffusion_geometry._array import (
+    eigh,
+    eye,
+    is_torch,
+    namespace,
+    on_cpu,
+    promote_for_signal,
+)
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
 )
 
-from .resolvent import ShiftedResolvent, _CheckedEnergy
+from .resolvent import ShiftedResolvent, _CheckedEnergy, _max_abs
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -92,7 +99,10 @@ class LinearOperator:
         """True if the operator is self-adjoint (L = L*). Only defined for endomorphisms."""
         if self.domain != self.codomain:
             return None
-        return namespace(self.weak).allclose(self.weak, self.weak.conj().T, atol=1e-12)
+        # Rounding errors are relative to the largest entry, not to each entry.
+        eps = namespace(self.weak).finfo(self.domain.gram.dtype).eps
+        rounding = 16 * len(self.weak) * eps * float(_max_abs(self.weak))
+        return namespace(self.weak).allclose(self.weak, self.weak.conj().T, atol=rounding)
 
     # -------------------------------------------------------------------------
     # Arithmetic
@@ -181,11 +191,10 @@ class LinearOperator:
         basis = self.domain.orthonormal_basis  # (N, K)
         # Restrict the weak matrix to the retained orthonormal trials.
         reduced = basis.conj().T @ self.weak @ basis
-        xp = namespace(basis)
         if self.is_self_adjoint:
-            return xp.linalg.eigh(reduced)
+            return eigh(reduced)
 
-        values, vectors = xp.linalg.eig(reduced)
+        values, vectors = on_cpu(namespace(reduced).linalg.eig, reduced)
         if is_torch(values):
             order = values.abs().argsort()
             return values[order], vectors[:, order]

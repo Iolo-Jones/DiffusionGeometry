@@ -1,10 +1,12 @@
 """Small differences between NumPy and torch. Import torch only for tensor inputs."""
 
+import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import numpy as np
+from opt_einsum import contract
 from scipy import sparse
 from threadpoolctl import ThreadpoolController
 
@@ -53,6 +55,31 @@ def indices(x, like):
     if x.dtype.kind not in "iu":
         raise TypeError("Expected integer indices.")
     return x
+
+
+def to_numpy(x):
+    """The values of x as a NumPy array, without gradients."""
+    return x.detach().cpu().numpy() if is_torch(x) else np.asarray(x)
+
+
+def on_cpu(function, matrix, **options):
+    """
+    Apply a function from linalg to one matrix, on the CPU if it is small.
+
+    LAPACK decomposes matrices of up to about 500 rows several times faster than
+    a GPU. Gradients follow the transfers.
+    """
+    if not (is_torch(matrix) and matrix.is_cuda and len(matrix) <= 512):
+        return function(matrix, **options)
+    result = function(matrix.cpu(), **options)
+    if is_torch(result):
+        return result.to(matrix.device)
+    return tuple(part.to(matrix.device) for part in result)
+
+
+def eigh(matrix):
+    """Eigenvalues in increasing order and eigenvectors of a Hermitian matrix."""
+    return on_cpu(namespace(matrix).linalg.eigh, matrix)
 
 
 def eye(n, like):
@@ -106,6 +133,11 @@ def _blas():
     return ThreadpoolController().select(user_api="blas")
 
 
+def blas_threads():
+    """Number of threads that NumPy uses for a matrix product."""
+    return max((lib.num_threads for lib in _blas().lib_controllers), default=1)
+
+
 def map_blocks(function, n, width, like):
     """
     Yield function(rows) for each slice of row_blocks(n, width, like), in order.
@@ -115,9 +147,7 @@ def map_blocks(function, n, width, like):
     with BLAS itself held to one. Torch already spreads each block over its threads.
     """
     blocks = row_blocks(n, width, like)
-    threads = 1
-    if len(blocks) > 1 and not is_torch(like):
-        threads = max((lib.num_threads for lib in _blas().lib_controllers), default=1)
+    threads = 1 if len(blocks) <= 1 or is_torch(like) else blas_threads()
     if threads == 1:
         yield from map(function, blocks)
         return
@@ -148,6 +178,22 @@ def map_rows(function, n, width, like):
     for _ in map_blocks(fill, n, width, like):
         pass
     return out
+
+
+def integrate(equation, *factors):
+    """
+    The contraction ∫ ... dμ, whose factors all have the points p as first axis.
+
+    Equivalent to contract(equation, *factors). Summing over blocks of points
+    keeps the intermediate products small and shares them between CPU threads.
+    """
+    widths = [math.prod(factor.shape[1:]) for factor in factors]
+    # Contractions leave the widest factor until last, in a matrix product.
+    width = math.prod(widths) // max(1, *widths)
+    return sum(map_blocks(
+        lambda rows: contract(equation, *(factor[rows] for factor in factors)),
+        len(factors[0]), width, factors[0],
+    ))
 
 
 def itemsize(x):

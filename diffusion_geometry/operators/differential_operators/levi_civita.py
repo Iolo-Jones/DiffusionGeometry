@@ -1,4 +1,4 @@
-from opt_einsum import contract
+from diffusion_geometry._array import integrate
 
 
 def levi_civita_02_weak(
@@ -43,13 +43,13 @@ def levi_civita_02_weak(
     # term1: ∫ φ_i Γ(x_j, φ_I) Γ(x_k, x_J) dμ
     # Shape: (n, n1), (n, d, n1), (n, d, d), (n) -> (n1, d, d, n1, d)
     # p: point index, i: output coeff, j: output coord1, k: output coord2, I: input coeff, J: input vector coord
-    term1 = contract(
+    term1 = integrate(
         "pi,pjI,pkJ,p->ijkIJ", u[:, :n1], gamma_mixed[:, :, :n1], gamma_coords, measure
     )
     # term2: ∫ φ_i φ_I H(x_J)(∇x_k, ∇x_l) dμ
     # Shape: (n, n1), (n, n1), (n, d, d, d), (n) -> (n1, d, d, n1, d)
     # p: point index, i: output coeff, I: input coeff, j, k: output coords, J: input vector coord
-    term2 = contract(
+    term2 = integrate(
         "pi,pI,pjkJ,p->ijkIJ", u[:, :n1], u[:, :n1], hessian_coords, measure
     )
     LC_w = term1 + term2
@@ -78,7 +78,7 @@ def levi_civita_11_weak(
     n1 = n_coefficients
 
     # Compute the two terms of the connection as 6-tensors of shape [n1, d, n1, d, n1, d].
-    lie_term1 = contract(
+    lie_term1 = integrate(
         "pi,pI,pjs,pJt,p->ijIJst",
         u[:, :n1],
         u[:, :n1],
@@ -86,7 +86,7 @@ def levi_civita_11_weak(
         gamma_coords,
         mu,
     )  # (n1, d, n1, d, n1, d)
-    lie_term2 = contract(
+    lie_term2 = integrate(
         "pi,pI,ps,pjtJ,p->ijIJst", u[:, :n1], u[:, :n1], u[:, :n1], hessian_coords, mu
     )  # (n1, d, n1, d, n1, d)
 

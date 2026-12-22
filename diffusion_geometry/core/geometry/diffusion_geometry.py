@@ -12,6 +12,7 @@ from diffusion_geometry._array import (
     eye,
     index_sum,
     indices,
+    integrate,
     is_torch,
     namespace,
     sqrt_nonnegative,
@@ -746,7 +747,7 @@ class DiffusionGeometry:
         if k == 0:
             # Scalar energy needs only Γ(φᵢ, φⱼ), independent of the immersion.
             if self.triple.energy is None:
-                weak_matrix = contract("p,pij->ij", self.measure, self.cache.gamma_functions)
+                weak_matrix = integrate("p,pij->ij", self.measure, self.cache.gamma_functions)
             else:
                 weak_matrix = self.triple.energy(self.function_basis, self.measure)
             return operators.LinearOperator(

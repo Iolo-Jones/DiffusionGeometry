@@ -1,9 +1,10 @@
 import numpy as np
 from scipy.sparse import coo_matrix, diags, issparse
 from scipy.sparse.linalg import eigsh
+from scipy.spatial import KDTree
 from sklearn.neighbors import NearestNeighbors
 
-from diffusion_geometry._array import is_torch, namespace
+from diffusion_geometry._array import blas_threads, is_torch, map_blocks, namespace
 
 
 def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None, backend="native"):
@@ -39,11 +40,22 @@ def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None,
         return neighbours(data_matrix, k, block_size, backend=backend)
     if backend != "native":
         raise ValueError("NumPy inputs require knn_backend='native'")
-    nbrs = NearestNeighbors(n_neighbors=knn_kernel,
-                            algorithm="auto").fit(data_matrix)
-    nbr_distances, nbr_indices = nbrs.kneighbors(data_matrix)
+    return cpu_neighbours(np.asarray(data_matrix), knn_kernel)
 
-    return nbr_distances, nbr_indices
+
+def cpu_neighbours(x, k):
+    """
+    Distances and indices of the k nearest points to each row of x.
+
+    A tree rules out most pairs of points in low dimension. In higher dimensions
+    it has to visit nearly all of them, and comparing all pairs with matrix
+    products is up to 30 times faster.
+    """
+    if k > len(x):
+        raise ValueError("Expected at least as many points as neighbours.")
+    if x.shape[1] <= 8:
+        return KDTree(x).query(x, np.arange(1, k + 1), workers=blas_threads())
+    return NearestNeighbors(n_neighbors=k, algorithm="brute").fit(x).kneighbors(x)
 
 
 def compute_local_bandwidths(
@@ -110,7 +122,12 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
         from .torch_ops import tune_bandwidth
 
         return tune_bandwidth(kernel_entries, epsilons)
-    averages = np.array([np.exp(-kernel_entries / epsilon).mean() for epsilon in epsilons])
+
+    def totals(rows):
+        return np.exp(-kernel_entries[rows].ravel() / epsilons[:, None]).sum(axis=1)
+
+    n, k = kernel_entries.shape
+    averages = sum(map_blocks(totals, n, k * len(epsilons), kernel_entries)) / (n * k)
     slopes = np.diff(np.log(averages)) / np.diff(np.log(epsilons))
     start = slopes.argmax()
     return epsilons[start], 2 * slopes[start]

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from opt_einsum import contract
 
-from diffusion_geometry._array import eye, is_torch, namespace
+from diffusion_geometry._array import eigh, eye, is_torch, namespace, on_cpu
 
 from .metric_gram import gram
 
@@ -176,7 +176,7 @@ class BaseTensorSpace:
     @cached_property
     def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:
         """Eigenvalues and eigenvectors of the Gram matrix with spectral cutoff."""
-        evals, evecs = namespace(self.gram).linalg.eigh(self.gram)
+        evals, evecs = eigh(self.gram)
         keep = evals > self.dg.rcond
         return evals[keep], evecs[:, keep]
 
@@ -184,9 +184,8 @@ class BaseTensorSpace:
     def gram_inv(self) -> np.ndarray:
         """Moore-Penrose pseudoinverse of the Gram matrix with spectral cutoff."""
         if is_torch(self.gram):
-            return namespace(self.gram).linalg.pinv(
-                self.gram, atol=self.dg.rcond, rtol=0., hermitian=True
-            )
+            pinv = namespace(self.gram).linalg.pinv
+            return on_cpu(pinv, self.gram, atol=self.dg.rcond, rtol=0., hermitian=True)
         evals, evecs = self._gram_spectrum
         # Shape: (N, K), (K, N) -> (N, N)
         return contract("ik,kj->ij", evecs / evals, evecs.T)

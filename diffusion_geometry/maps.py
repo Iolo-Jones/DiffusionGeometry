@@ -7,8 +7,10 @@ from opt_einsum import contract
 
 from diffusion_geometry._array import (
     asarray,
+    eigh,
     find_sorted,
     index_sum,
+    integrate,
     is_torch,
     namespace,
     sparse_entries,
@@ -310,7 +312,7 @@ def _trial_basis(gram, load):
     fit can omit small directions that still contribute to a norm bound.
     """
     xp = namespace(gram)
-    values, vectors = xp.linalg.eigh(gram)
+    values, vectors = eigh(gram)
     tol = len(values) * xp.finfo(values.dtype).eps
     threshold = tol * abs(values).max() if len(values) else 0
     if (values < -threshold).any():
@@ -347,7 +349,7 @@ def _integrated_pairings(left, right, metric, weights):
     Flatten (function, coordinate) together on each side, matching the
     coefficient order of FormSpace and Tensor02Space.
     """
-    load = contract(
+    load = integrate(
         "p,pi,pj,prl->irjl", weights, left.conj(), right, metric
     )
     return load.reshape(left.shape[1] * metric.shape[1], right.shape[1] * metric.shape[2])

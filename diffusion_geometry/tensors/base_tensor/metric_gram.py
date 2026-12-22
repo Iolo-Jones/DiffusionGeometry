@@ -1,5 +1,7 @@
 from opt_einsum import contract
 
+from diffusion_geometry._array import integrate
+
 
 def metric(u_n1, matrices):
     """
@@ -117,6 +119,6 @@ def gram(u_n1, matrices, measure):
     # ⟨ φ_i e_a, φ_I e_b ⟩ = ∫ φ_i φ_I g(e_a, e_b) dμ
     # Shape: (n), (n, n1), (n, n1), (n, C, C) -> (n1, C, n1, C)
     # p: point index, i, I: coefficient function indices, a, b: tensor component indices
-    G = contract("p,pi,pI,pab->iaIb", measure, u_n1, u_n1, matrices)
+    G = integrate("p,pi,pI,pab->iaIb", measure, u_n1, u_n1, matrices)
 
     return G.reshape(n1 * C, n1 * C)

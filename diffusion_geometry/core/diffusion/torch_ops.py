@@ -3,7 +3,12 @@
 import math
 import warnings
 
+import numpy as np
 import torch
+from scipy import sparse
+from scipy.sparse.csgraph import reverse_cuthill_mckee
+
+from diffusion_geometry._array import eigh, indices, to_numpy
 
 
 def tune_bandwidth(entries, grid):
@@ -90,11 +95,15 @@ def neighbours(x, k, block_size=None, *, backend="native"):
     if x.ndim != 2 or not n or not 1 <= k <= n:
         raise ValueError("Expected a point matrix and 1 <= knn_kernel <= n.")
     with torch.no_grad():
-        if backend == "native":
+        if backend == "native" and x.is_cuda:
             distances, j = _native_search(x, k, block_size)
             if not x.requires_grad:
                 # Recomputing the distances would need an [n, k, d] array.
                 return distances, j
+        elif backend == "native":
+            from .diffusion_process import cpu_neighbours
+
+            j = torch.from_numpy(cpu_neighbours(x.numpy(), k)[1])
         elif backend == "keops":
             if block_size is not None:
                 raise ValueError("knn_block_size applies only to native search")
@@ -115,8 +124,11 @@ def symmetric_kernel(j, p):
     n = len(p)
     i = torch.arange(n, device=p.device)[:, None].expand_as(j)
     edges = torch.stack((i.flatten(), j.flatten()))
-    matrix = torch.sparse_coo_tensor(edges, p.flatten(), (n, n), check_invariants=True)
-    return ((matrix + matrix.t()) * 0.5).coalesce(), symmetric_degrees(j, p)
+    # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
+    entries = torch.cat((edges, edges.flip(0)), dim=1)
+    values = p.flatten().repeat(2) / 2
+    matrix = torch.sparse_coo_tensor(entries, values, (n, n), check_invariants=True)
+    return matrix.coalesce(), symmetric_degrees(j, p)
 
 
 def leading_eigenvectors(matrix, count, max_iterations=100):
@@ -146,7 +158,7 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
             previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
         block = torch.linalg.qr(block).Q
         image = matrix @ block
-        values, rotation = torch.linalg.eigh(block.T @ image)
+        values, rotation = eigh(block.T @ image)
         block, image = block @ rotation, image @ rotation
         residuals = torch.linalg.vector_norm(image - values * block, dim=0)
         # Rounding errors accumulate with the degree.
@@ -156,6 +168,18 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     else:
         warnings.warn("The eigenfunction basis did not fully converge.")
     return block[:, -count:].flip(1)
+
+
+def _nearby_positions(i, j, n):
+    """
+    Renumber the vertices of a graph so that neighbours have similar numbers.
+
+    Vertex v moves to position[v]. A product with the matrix of the graph then
+    reads nearby rows from the cache, and is about twice as fast.
+    """
+    graph = sparse.csr_matrix((np.ones(len(i)), (to_numpy(i), to_numpy(j))), shape=(n, n))
+    order = reverse_cuthill_mckee(graph, symmetric_mode=True)
+    return indices(np.argsort(order), i)
 
 
 def eigenfunctions(kernel, degrees, count):
@@ -169,10 +193,11 @@ def eigenfunctions(kernel, degrees, count):
         kernel = kernel.coalesce()
         i, j = kernel.indices()
         values = kernel.values() * scale[i] * scale[j]
+        position = _nearby_positions(i, j, n)
         symmetric = torch.sparse_coo_tensor(
-            kernel.indices(), values, kernel.shape, is_coalesced=True, check_invariants=False
+            position[kernel.indices()], values, kernel.shape, check_invariants=False
         ).to_sparse_csr()
-        vectors = leading_eigenvectors(symmetric, count)
+        vectors = leading_eigenvectors(symmetric, count)[position]
     else:
         matrix = scale[:, None] * kernel.to_dense() * scale[None, :]
         _, vectors = torch.linalg.eigh(matrix)

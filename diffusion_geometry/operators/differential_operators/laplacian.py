@@ -1,6 +1,6 @@
 from opt_einsum import contract
 
-from diffusion_geometry._array import asarray, indices
+from diffusion_geometry._array import asarray, indices, integrate
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
@@ -62,7 +62,7 @@ def up_delta_weak(
         # For 0-forms, up_w = ⟨dφ_i, dφ_I⟩ = ∫ Γ(φ_i, φ_I) dμ
         # Shape: (n), (n, n0, n0) -> (n0, n0)
         # p: point index, i, I: coefficient function indices
-        return contract("p,piI->iI", measure, gamma_functions)
+        return integrate("p,piI->iI", measure, gamma_functions)
 
     assert n_coefficients is not None, "n_coefficients must be provided for k > 0"
     n1 = n_coefficients
@@ -75,7 +75,7 @@ def up_delta_weak(
         # term1: ∫ ad dμ = ∫ Γ(φ_i, φ_I) Γ(x_j, x_k) dμ
         # Shape: (n), (n, n1, n1), (n, d, d) -> (n1, d, n1, d)
         # p: point index, i, l: coefficient function indices, k, j: coordinate indices
-        term1 = contract(
+        term1 = integrate(
             "p,pik,pjl->ijkl", measure, gamma_functions[:, :n1, :n1], gamma_coords
         )
 
@@ -83,7 +83,7 @@ def up_delta_weak(
         # Shape: (n), (n, d, n1), (n, d, n1) -> (n1, d, n1, d)
         # p: point index, i, k: output/input coeff indices, l, j: coordinate indices
         rows = gamma_mixed[:, :, :n1]
-        term2 = contract("p,pli,pjk->ijkl", measure, rows, rows)
+        term2 = integrate("p,pli,pjk->ijkl", measure, rows, rows)
         integral = term1 - term2
         return integral.reshape(n1 * dim, n1 * dim)
 
@@ -98,7 +98,7 @@ def up_delta_weak(
 
     # term1: ∫ a det(D) dμ = ∫ Γ(φ_i, φ_I) det(Γ(x_j, x_J)) dμ
     # Shape: (n), (n, n1, n1), (n, Ck, Ck) -> (n1, Ck, n1, Ck)
-    term1 = contract(
+    term1 = integrate(
         "p,piI,pjJ->ijIJ", measure, gamma_functions[:, :n1, :n1], compound_matrices
     )
 
@@ -108,7 +108,7 @@ def up_delta_weak(
     # Shape: (n), (n, d, n1), (n, d, n1), (n, C_{k-1}, C_{k-1})
     #        -> (d, C_{k-1}, d, C_{k-1}, n1, n1)
     rows = gamma_mixed[:, :, :n1]
-    products = contract(
+    products = integrate(
         "p,pai,pbI,pLK->aKbLiI", measure, rows, rows, compound_matrices_km1
     )
 

@@ -97,7 +97,7 @@ def test_automatic_basis(device, train):
 
 
 def test_automatic_basis_is_reproducible(device):
-    # Without gradients the basis comes from LOBPCG; rebuilding must agree.
+    # Rebuilding the basis from the same points must agree.
     torch.manual_seed(5)
     x = torch.rand(300, 2, device=device, dtype=torch.double)
     spectra = []
@@ -388,3 +388,21 @@ def test_untracked_search_stays_within_its_blocks():
     knn_graph(x, 32, block_size=64)
     # Gathering the coordinates of all neighbours would take 128 MiB.
     assert torch.cuda.max_memory_allocated() - before < 32 * 1024**2
+
+
+@pytest.mark.parametrize("k", [0, 1, 2])
+def test_float32_laplacians_have_real_spectra(device, k):
+    # Rounding must not send a self-adjoint operator to the non-symmetric solver.
+    x = torch.randn(2000, 3, generator=torch.Generator().manual_seed(0)).to(device)
+    laplacian = DG.from_point_cloud(x, n_function_basis=30).laplacian(k)
+    values, forms = laplacian.spectrum()
+    assert laplacian.is_self_adjoint
+    assert values.dtype == forms.coeffs.dtype == torch.float32
+    assert (values.diff() >= 0).all()
+
+
+def test_small_dense_solves_keep_gradients(device):
+    from diffusion_geometry._array import eigh
+
+    x = torch.randn(4, 4, dtype=torch.double, device=device, requires_grad=True)
+    assert torch.autograd.gradcheck(lambda a: eigh(a + a.T)[0], x)

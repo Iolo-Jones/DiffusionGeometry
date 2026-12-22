@@ -17,6 +17,7 @@ from scipy.sparse import linalg as sparse_linalg
 
 from diffusion_geometry._array import (
     asarray,
+    eigh,
     eye,
     is_complex,
     is_torch,
@@ -52,7 +53,7 @@ def _orthonormal_trials(gram, energy, cutoff):
             raise ValueError("Sparse shift-invert requires a diagonal Gram matrix.")
         directions = sparse.eye(len(lengths_squared), format="csc")
     else:
-        lengths_squared, directions = namespace(gram).linalg.eigh(gram)
+        lengths_squared, directions = eigh(gram)
 
     roundoff = len(lengths_squared) * namespace(gram).finfo(lengths_squared.dtype).eps
     zero = roundoff * _max_abs(lengths_squared)
@@ -152,7 +153,7 @@ class _CheckedEnergy:
         """Return all eigenvalues and orthonormal eigenvectors of H."""
         matrix = self.reduced
         if is_torch(matrix):
-            return namespace(matrix).linalg.eigh(matrix)
+            return eigh(matrix)
         return linalg.eigh(matrix.toarray() if sparse.issparse(matrix) else matrix)
 
 

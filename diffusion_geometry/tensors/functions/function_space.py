@@ -10,9 +10,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
-
-from diffusion_geometry._array import is_torch
+from diffusion_geometry._array import integrate, is_torch
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
 from .function import Function
@@ -72,7 +70,7 @@ class FunctionSpace(BaseTensorSpace):
         (n0, n0) array
             Gram matrix.
         """
-        return contract(
+        return integrate(
             "p,pi,pI->iI",
             self.dg.triple.measure,
             self.dg.function_basis,
