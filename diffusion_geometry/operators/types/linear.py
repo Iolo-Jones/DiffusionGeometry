@@ -5,12 +5,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 from opt_einsum import contract
 
-from .resolvent import ShiftedResolvent, _CheckedEnergy
+from diffusion_geometry._array import eye, is_torch, namespace, promote_for_signal
 from diffusion_geometry.utils.batch_utils import (
     _flatten_batch_dims,
     _restore_batch_dims,
 )
 
+from .resolvent import ShiftedResolvent, _CheckedEnergy
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -91,7 +92,7 @@ class LinearOperator:
         """True if the operator is self-adjoint (L = L*). Only defined for endomorphisms."""
         if self.domain != self.codomain:
             return None
-        return np.allclose(self.weak, self.weak.conj().T, atol=1e-12)
+        return namespace(self.weak).allclose(self.weak, self.weak.conj().T, atol=1e-12)
 
     # -------------------------------------------------------------------------
     # Arithmetic
@@ -178,32 +179,21 @@ class LinearOperator:
         # Use the truncated orthonormal basis of the domain to ensure numerical
         # stability and exploit self-adjointness.
         basis = self.domain.orthonormal_basis  # (N, K)
-        if basis.size == 0:
-            return np.zeros(0, dtype=self.matrix.dtype), np.zeros(
-                (0, 0), dtype=self.matrix.dtype
-            )
-
-        # Restricted operator in the orthonormal basis: A = Φ* W Φ
-        # where Φ is the orthonormal basis and W is the weak matrix.
-        # Shape: (K, N) @ (N, N) @ (N, K) -> (K, K)
-        weak_conjugated = contract("nk,nm,ml->kl", basis.conj(), self.weak, basis)
-
+        # Restrict the weak matrix to the retained orthonormal trials.
+        reduced = basis.conj().T @ self.weak @ basis
+        xp = namespace(basis)
         if self.is_self_adjoint:
-            eigvals, eigvecs_coords = np.linalg.eigh(weak_conjugated)
+            return xp.linalg.eigh(reduced)
+
+        values, vectors = xp.linalg.eig(reduced)
+        if is_torch(values):
+            order = values.abs().argsort()
+            return values[order], vectors[:, order]
+        if np.iscomplexobj(values):
+            order = np.lexsort((values.imag, values.real, abs(values)))
         else:
-            eigvals, eigvecs_coords = np.linalg.eig(weak_conjugated)
-
-        # Sort eigenvalues and eigenvectors
-        if eigvals.ndim == 1 and eigvals.size:
-            if np.iscomplexobj(eigvals):
-                magnitudes = np.abs(eigvals)
-                order = np.lexsort((eigvals.imag, eigvals.real, magnitudes))
-            else:
-                order = np.argsort(eigvals)
-            eigvals = eigvals[order]
-            eigvecs_coords = eigvecs_coords[:, order]
-
-        return np.real_if_close(eigvals), eigvecs_coords
+            order = np.argsort(values)
+        return np.real_if_close(values[order]), vectors[:, order]
 
     def shifted_resolvent(self, *, shift: float) -> ShiftedResolvent:
         """
@@ -252,6 +242,7 @@ class LinearOperator:
         k : int, optional
             Number of lowest modes for shift-invert. Defaults to all retained
             modes. Requesting all or all but one uses a dense solve.
+            Torch always diagonalises the reduced matrix on the input device.
         shift : float, optional
             Required for shift-invert. Positive θ maps λ to 1/(λ + θ),
             so the lowest modes become the largest. We undo this change
@@ -285,26 +276,37 @@ class LinearOperator:
 
         # Lift each column from orthonormal coordinates. Tensor batches
         # store the coefficient index last, so each mode becomes a row.
-        modes = self.domain.orthonormal_basis @ coordinates
+        basis = self.domain.orthonormal_basis
+        if is_torch(basis):
+            return eigenvalues, self.domain.wrap((basis.to(coordinates.dtype) @ coordinates).T)
+        modes = basis @ coordinates
         return eigenvalues, self.domain.wrap(np.real_if_close(modes.T))
+
+    @cached_property
+    def _checked_energy(self):
+        return _CheckedEnergy(self)
 
     @cached_property
     def _energy_modes(self):
         """Share one full dense eigendecomposition across times and tolerances."""
-        energy = _CheckedEnergy(self)
+        energy = self._checked_energy
         eigenvalues, coordinates = energy._full_spectrum()
         modes = energy.basis @ coordinates
         # For modes V orthonormal in G, the amplitudes of f are V*Gf.
         amplitudes = (energy.gram @ modes).conj().T
         # Roundoff in a zero eigenvalue should never amplify heat.
+        if is_torch(eigenvalues):
+            return eigenvalues.clamp_min(0), modes, amplitudes
         return np.maximum(eigenvalues, 0), modes, amplitudes
 
-    def _spectral_action(self, parameter, name, response):
-        """Multiply each mode by response(λ) and reconstruct the field."""
+    @staticmethod
+    def _check_parameter(parameter, name):
         if isinstance(parameter, bool) or not isinstance(parameter, Real):
             raise ValueError(f"{name} must be a real number.")
         if not np.isfinite(parameter) or parameter < 0:
             raise ValueError(f"{name} must be finite and nonnegative.")
+
+    def _spectral_action(self, response):
         eigenvalues, modes, amplitudes = self._energy_modes
         matrix = (modes * response(eigenvalues)) @ amplitudes
         return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
@@ -326,7 +328,8 @@ class LinearOperator:
             constants are the only modes retained by tol, applying this
             operator gives the weighted mean. Uses the full dense spectrum.
         """
-        return self._spectral_action(tol, "tol", lambda values: values <= tol)
+        self._check_parameter(tol, "tol")
+        return self._spectral_action(lambda values: values <= tol)
 
     def heat_flow(self, time: float) -> "LinearOperator":
         """
@@ -341,31 +344,40 @@ class LinearOperator:
         -------
         LinearOperator
             Heat evolution on the retained space. At t = 0 this projects
-            onto that space. Shares the full dense spectrum with
-            harmonic_projection.
+            onto that space. Trainable torch operators use the matrix
+            exponential. Fixed operators reuse their spectral decomposition.
         """
-        return self._spectral_action(time, "time", lambda values: np.exp(-values * time))
+        self._check_parameter(time, "time")
+        energy = self._checked_energy
+        if is_torch(energy.reduced) and energy.reduced.requires_grad:
+            # exp(−tH) is smooth even where individual eigenvectors of H
+            # are undefined. Restrict with Q*G and lift back with Q.
+            q = energy.basis
+            heat = namespace(q).linalg.matrix_exp(-time * energy.reduced)
+            matrix = q @ heat @ (q.mH @ energy.gram)
+            return LinearOperator(self.domain, self.domain, strong_matrix=matrix)
+        return self._spectral_action(lambda values: namespace(values).exp(-values * time))
 
     def inverse(self, *, rcond: float | None = None) -> "LinearOperator":
         """Return the spectral pseudo-inverse of the operator."""
         eigvals, eigvecs_coords = self._spectral_decomposition()
 
-        if eigvals.size == 0:
+        if not len(eigvals):
             return LinearOperator(
                 domain=self.domain,
                 codomain=self.codomain,
-                strong_matrix=np.zeros_like(self.matrix),
+                strong_matrix=namespace(self.matrix).zeros_like(self.matrix),
             )
 
         if rcond is None:
             rcond = getattr(self.domain.dg, "rcond", 0.0)
 
-        mask = np.abs(eigvals) > rcond
-        if not np.any(mask):
+        mask = abs(eigvals) > rcond
+        if not mask.any():
             return LinearOperator(
                 domain=self.domain,
                 codomain=self.codomain,
-                strong_matrix=np.zeros_like(self.matrix),
+                strong_matrix=namespace(self.matrix).zeros_like(self.matrix),
             )
 
         # Compute pseudo-inverse in the orthonormal basis coordinates
@@ -382,13 +394,13 @@ class LinearOperator:
             )
         # Case 2: Non-self-adjoint -> A⁻¹ = V Λ⁻¹ V⁻¹
         else:
-            inv_vals = np.zeros_like(eigvals)
+            inv_vals = namespace(eigvals).zeros_like(eigvals)
             inv_vals[mask] = 1.0 / eigvals[mask]
             # V Λ⁻¹ (K, K)
             weighted = eigvecs_coords * inv_vals
             # Matrix V⁻¹ via solving V* X = I
-            eigvecs_inv = np.linalg.solve(
-                eigvecs_coords.T, np.eye(eigvecs_coords.shape[0])
+            eigvecs_inv = namespace(eigvals).linalg.solve(
+                eigvecs_coords.T, eye(len(eigvals), eigvals)
             ).T
             inv_coords = contract("ij,jk->ik", weighted, eigvecs_inv)
 
@@ -398,7 +410,8 @@ class LinearOperator:
         basis = self.domain.orthonormal_basis
         right_lift = contract("ik,ij->kj", basis.conj(), self.domain.gram)
         strong_inverse = contract("ik,kl,lj->ij", basis, inv_coords, right_lift)
-        strong_inverse = np.real_if_close(strong_inverse)
+        if not is_torch(strong_inverse):
+            strong_inverse = np.real_if_close(strong_inverse)
 
         return LinearOperator(
             domain=self.domain,
@@ -434,7 +447,8 @@ class LinearOperator:
         ), f"Input tensor belongs to {tensor_obj.space}, expected {self.domain}."
 
         coeffs_flat, batch_shape = _flatten_batch_dims(tensor_obj.coeffs)
-        result_flat = contract("bi,oi->bo", coeffs_flat, self.matrix)
+        matrix = promote_for_signal(self.matrix, coeffs_flat)
+        result_flat = contract("bi,oi->bo", coeffs_flat, matrix)
         result = _restore_batch_dims(result_flat, batch_shape)
         return self.codomain.wrap(result)
 
@@ -449,6 +463,9 @@ def zero(
 
     if codomain is None:
         codomain = domain
+    if is_torch(domain.dg.function_basis):
+        weak = domain.dg.function_basis.new_zeros((codomain.dim, domain.dim), dtype=dtype)
+        return LinearOperator(domain, codomain, weak_matrix=weak)
     if dtype is None:
         dtype = np.result_type(domain.gram.dtype, codomain.gram.dtype)
 
@@ -468,7 +485,10 @@ def identity(
     if dtype is None:
         dtype = space.gram.dtype
 
-    strong_matrix = np.eye(space.dim, dtype=dtype)
+    if is_torch(space.dg.function_basis):
+        strong_matrix = eye(space.dim, space.dg.function_basis).to(dtype)
+    else:
+        strong_matrix = np.eye(space.dim, dtype=dtype)
     return LinearOperator(domain=space, codomain=space, strong_matrix=strong_matrix)
 
 

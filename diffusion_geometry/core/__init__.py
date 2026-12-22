@@ -1,5 +1,6 @@
 from .diffusion import (
     carre_du_champ_knn,
+    integrated_energy,
     carre_du_champ_graph,
     gamma_compound,
     gamma_02,
@@ -22,6 +23,7 @@ from .geometry import (DiffusionGeometry, DiffusionGeometryCache)
 
 __all__ = [
     "carre_du_champ_knn",
+    "integrated_energy",
     "carre_du_champ_graph",
     "gamma_compound",
     "gamma_02",

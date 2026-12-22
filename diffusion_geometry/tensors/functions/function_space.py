@@ -11,7 +11,10 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from opt_einsum import contract
+
+from diffusion_geometry._array import is_torch
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
+
 from .function import Function
 
 if TYPE_CHECKING:
@@ -42,6 +45,8 @@ class FunctionSpace(BaseTensorSpace):
         """
         Pointwise metric components for functions (always 1 at each point).
         """
+        if is_torch(self.dg.function_basis):
+            return self.dg.function_basis.new_ones(self.dg.n, 1, 1)
         return np.ones((self.dg.n, 1, 1))
 
     # -------------------------------------------------------------------------
@@ -57,7 +62,7 @@ class FunctionSpace(BaseTensorSpace):
         g = self.wrap(b_coeffs)
         return f.to_pointwise_basis() * g.to_pointwise_basis()
 
-    @property
+    @cached_property
     def gram(self) -> np.ndarray:
         """
         Gram matrix.

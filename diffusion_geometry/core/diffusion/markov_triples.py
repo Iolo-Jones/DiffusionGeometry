@@ -1,4 +1,5 @@
-from typing import Optional, Callable
+from typing import Callable, Optional
+
 import numpy as np
 
 
@@ -95,6 +96,7 @@ class ImmersedMarkovTriple(MarkovTriple):
         immersion_coords: np.ndarray,
         data_matrix: Optional[np.ndarray] = None,
         regularise: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+        energy: Optional[Callable] = None,
     ):
         """
         Initialise an immersed Markov triple.
@@ -106,6 +108,7 @@ class ImmersedMarkovTriple(MarkovTriple):
             immersion_coords: Ambient coordinates of shape (n, d) used as
                 the immersion / embedding; required to generate the tensor
                 algebra as an A-module.
+            energy: Optional direct computation of ∫ Γ(φᵢ, φⱼ) dμ from basis and measure.
             data_matrix: Optional raw data matrix associated with the same
                 points, typically shape (n, p) for some feature dimension p.
             regularise: Optional regularisation callable passed to the base class.
@@ -118,4 +121,5 @@ class ImmersedMarkovTriple(MarkovTriple):
         )
         self.immersion_coords = immersion_coords
         self.data_matrix = data_matrix
+        self.energy = energy
         self.dim = self.immersion_coords.shape[1]

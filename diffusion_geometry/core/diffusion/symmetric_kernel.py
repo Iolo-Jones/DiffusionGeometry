@@ -1,5 +1,8 @@
-from typing import Optional, Tuple, Callable
+from typing import Callable, Optional, Tuple
+
 import numpy as np
+
+from diffusion_geometry._array import asarray, indices, is_torch
 
 from .diffusion_process import (
     build_symmetric_kernel_matrix,
@@ -7,7 +10,7 @@ from .diffusion_process import (
 )
 
 
-def integration_weights(n: int, measure) -> np.ndarray:
+def integration_weights(n: int, measure, *, like=None) -> np.ndarray:
     """
     Return the n masses μᵢ used in ∫ f dμ = ∑ᵢ μᵢ fᵢ.
 
@@ -17,6 +20,17 @@ def integration_weights(n: int, measure) -> np.ndarray:
     """
     if n == 0:
         raise ValueError("A measure needs at least one point.")
+    if is_torch(like):
+        import torch
+
+        if measure is None or (isinstance(measure, str) and measure == "uniform"):
+            return like.new_full((n,), 1 / n)
+        if isinstance(measure, str):
+            raise ValueError("Unknown measure")
+        weights = asarray(measure, like)
+        if weights.shape != (n,) or not (torch.isfinite(weights) & (weights >= 0)).all():
+            raise ValueError("Expected finite nonnegative masses.")
+        return weights
     if measure is None or (isinstance(measure, str) and measure == "uniform"):
         return np.full(n, 1.0 / n)
     weights = np.asarray(measure)
@@ -46,8 +60,8 @@ class SymmetricKernelConstructor:
         nbr_indices: np.ndarray,
         kernel: np.ndarray,
     ):
-        self.nbr_indices = np.asarray(nbr_indices)
-        self.kernel = np.asarray(kernel)
+        self.nbr_indices = indices(nbr_indices, kernel)
+        self.kernel = asarray(kernel)
 
         # Lazy caches
         self._K_sym: Optional[np.ndarray] = None
@@ -63,6 +77,16 @@ class SymmetricKernelConstructor:
                 self.kernel, self.nbr_indices
             )
         return self._K_sym, self._row_sums
+
+    @property
+    def degrees(self):
+        if is_torch(self.kernel):
+            from .torch_ops import symmetric_degrees
+
+            if self._row_sums is None:
+                self._row_sums = symmetric_degrees(self.nbr_indices, self.kernel)
+            return self._row_sums
+        return self.symmetric_kernel_data[1]
 
     def resolve_measure(self, mu=None) -> np.ndarray:
         """
@@ -81,12 +105,12 @@ class SymmetricKernelConstructor:
             Integration weights. Changing these leaves the walk P unchanged.
         """
         if isinstance(mu, str) and mu == "kernel":
-            _, degrees = self.symmetric_kernel_data
+            degrees = self.degrees
             total = degrees.sum()
             if total <= 0:
                 raise ValueError("The kernel measure requires positive total mass.")
             mu = degrees / total
-        return integration_weights(self.kernel.shape[0], mu)
+        return integration_weights(self.kernel.shape[0], mu, like=self.kernel)
 
     def resolve_function_basis(
         self, n_function_basis: int, function_basis: Optional[np.ndarray] = None
@@ -97,11 +121,15 @@ class SymmetricKernelConstructor:
         coefficient functions of the Markov chain.
         """
         if function_basis is None:
+            # The constant has zero diffusion energy and unit degree norm.
+            # A one-column fit needs neither a sparse matrix nor an eigensolve.
+            if is_torch(self.kernel) and n_function_basis == 1:
+                return self.kernel.new_ones(len(self.kernel), 1)
             K_sym, row_sums = self.symmetric_kernel_data
             function_basis = compute_eigenfunction_basis(
                 K_sym, row_sums, n0=int(n_function_basis)
             )
-        return np.asarray(function_basis)
+        return asarray(function_basis, self.kernel)
 
     def resolve_immersion(
         self,
@@ -114,11 +142,11 @@ class SymmetricKernelConstructor:
         If missing, computes them by regularising data_matrix.
         """
         if immersion_coords is not None:
-            return np.asarray(immersion_coords)
+            return asarray(immersion_coords, self.kernel)
 
         if data_matrix is None:
             # We have neither immersion_coords nor data_matrix
             raise ValueError("data_matrix and/or immersion_coords must be provided.")
 
         # Compute immersion coords by regularising data_matrix
-        return regularise(np.asarray(data_matrix))
+        return regularise(asarray(data_matrix, self.kernel))

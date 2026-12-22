@@ -10,21 +10,19 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from opt_einsum import contract
+from diffusion_geometry._array import asarray, namespace
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-
-
 from diffusion_geometry.utils.basis_conversions import (
     _from_pointwise_basis,
     _to_pointwise_basis,
 )
 from diffusion_geometry.utils.batch_utils import _infer_batch_shape
 
-
 if TYPE_CHECKING:
-    from .function_space import FunctionSpace
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors import VectorField, Form, Tensor02Sym
+    from diffusion_geometry.tensors import Form, Tensor02Sym, VectorField
+
+    from .function_space import FunctionSpace
 
 
 class Function(Tensor):
@@ -110,7 +108,7 @@ class Function(Tensor):
             Fitted function with coefficients of shape (..., dg.n_function_basis).
             Use to_pointwise_basis() to evaluate the fit at the sample points.
         """
-        data = np.asarray(data)
+        data = asarray(data, dg.function_basis)
         assert (
             data.shape[-1:] == (dg.n,)
         ), f"Function data must have last dimension {dg.n}, got {data.shape}"
@@ -160,7 +158,7 @@ class Function(Tensor):
         self, scalars: np.ndarray, batch_shape: tuple[int, ...]
     ) -> "Function":
         """Construct a constant function batch from scalar batch values."""
-        constant_data = np.broadcast_to(
+        constant_data = namespace(scalars).broadcast_to(
             scalars[..., np.newaxis], batch_shape + (self.dg.n,)
         )
         return Function.from_pointwise_basis(constant_data, self.dg)
@@ -217,7 +215,7 @@ class Function(Tensor):
         """
         if np.isscalar(other):
             data = self.to_pointwise_basis()
-            powered_data = np.power(data, other)
+            powered_data = data ** other
             return Function.from_pointwise_basis(powered_data, self.dg)
         return NotImplemented
 

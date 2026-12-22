@@ -1,10 +1,35 @@
-from functools import cached_property, lru_cache
+from functools import cached_property, wraps
+from inspect import signature
 
 import numpy as np
 
-from diffusion_geometry.core import gamma_compound, ImmersedMarkovTriple
 from diffusion_geometry import operators
+from diffusion_geometry._array import namespace
+from diffusion_geometry.core import ImmersedMarkovTriple, gamma_compound
+
 from .geometry_engine import GeometryEngine
+
+
+def cache_by_degree(method):
+    """
+    Cache a method of one argument (the degree) on its instance.
+
+    Unlike lru_cache, the cache is stored on the instance, so it is freed
+    together with the geometry. form_space(1) and form_space(degree=1)
+    share one entry.
+    """
+    parameters = signature(method)
+
+    @wraps(method)
+    def cached(self, *args, **kwargs):
+        (degree,) = parameters.bind(self, *args, **kwargs).args[1:]
+        cache = self.__dict__.setdefault("_cache_by_degree", {})
+        key = (method.__name__, degree)
+        if key not in cache:
+            cache[key] = method(self, degree)
+        return cache[key]
+
+    return cached
 
 
 class DiffusionGeometryCache(GeometryEngine):
@@ -13,7 +38,7 @@ class DiffusionGeometryCache(GeometryEngine):
     """
 
     def __init__(self, data: ImmersedMarkovTriple, xp=None):
-        super().__init__(xp=xp)
+        super().__init__(xp=namespace(data.function_basis) if xp is None else xp)
         self.triple = data
 
     @cached_property
@@ -28,6 +53,17 @@ class DiffusionGeometryCache(GeometryEngine):
             Carré du champ tensor. Shape: [n, n_function_basis, n_function_basis]
         """
         return self.triple.cdc(self.triple.function_basis, self.triple.function_basis)
+
+    @cache_by_degree
+    def gamma_coefficients(self, n_coefficients: int) -> np.ndarray:
+        """
+        Γ(φ_i, φ_j) for i,j ≤ n_coefficients. Smaller than gamma_functions
+        when the forms use fewer functions than the function space.
+        """
+        if n_coefficients == self.triple.n_function_basis:
+            return self.gamma_functions
+        u = self.triple.function_basis[:, :n_coefficients]
+        return self.triple.cdc(u, u)
 
     @cached_property
     def gamma_coords(self) -> np.ndarray:
@@ -92,7 +128,7 @@ class DiffusionGeometryCache(GeometryEngine):
                 self.triple.data_matrix, self.triple.immersion_coords
             )
 
-    @lru_cache(maxsize=None)
+    @cache_by_degree
     def gamma_coords_compound(self, k: int) -> np.ndarray:
         """
         Compound matrix of gamma_coords, the determinants det(Γ(x_J, x_{J'})).

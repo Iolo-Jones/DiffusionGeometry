@@ -1,5 +1,6 @@
 from opt_einsum import contract
 
+from diffusion_geometry._array import asarray, indices
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
@@ -92,6 +93,8 @@ def up_delta_weak(
     # children[J, r] is the index of J \ {j_r} among the (k-1)-form basis elements.
     _, idx_k, children, signs = kp1_children_and_signs(dim, k - 1)
     Ck = idx_k.shape[0]
+    idx_k, children = indices(idx_k, gamma_mixed), indices(children, gamma_mixed)
+    signs = asarray(signs.copy(), gamma_mixed)
 
     # p: point index, i, I: coefficient function indices, j, J: k-form basis indices,
     # r, s: terms in the Laplace expansion

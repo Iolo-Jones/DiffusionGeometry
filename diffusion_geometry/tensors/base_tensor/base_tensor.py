@@ -6,9 +6,12 @@ for coefficient array handling that are shared across all tensor types.
 """
 
 from __future__ import annotations
+
 from typing import TYPE_CHECKING
+
 import numpy as np
 
+from diffusion_geometry._array import asarray, is_torch, namespace
 from diffusion_geometry.utils.basis_conversions import (
     _from_pointwise_basis,
     _to_pointwise_basis,
@@ -17,6 +20,7 @@ from diffusion_geometry.utils.batch_utils import compatible_batches
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
+
     from .base_tensor_space import BaseTensorSpace
 
 
@@ -39,7 +43,8 @@ class Tensor:
         batch_shape: tuple[int, ...] | None = None,
     ):
         self._space = space
-        self._coeffs = np.asarray(coeffs).copy()
+        coeffs = asarray(coeffs, space.dg.function_basis)
+        self._coeffs = coeffs.clone() if is_torch(coeffs) else coeffs.copy()
         self._rank = rank
         self._batch_shape = (
             self._coeffs.shape[:-1] if batch_shape is None else batch_shape
@@ -58,7 +63,7 @@ class Tensor:
 
     @property
     def coeffs(self) -> np.ndarray:
-        """Coefficients in the tesnor space basis."""
+        """Coefficients in the tensor space basis."""
         return self._coeffs
 
     @property
@@ -104,7 +109,7 @@ class Tensor:
     def __getitem__(self, item):
         """Index into the batch dimensions while preserving tensor semantics."""
         coeffs = self._coeffs[item]
-        coeffs_arr = np.asarray(coeffs)
+        coeffs_arr = asarray(coeffs)
         expected = self._coeffs.shape[-1]
 
         if coeffs_arr.ndim == 0 or coeffs_arr.shape[-1] != expected:
@@ -137,12 +142,14 @@ class Tensor:
     @property
     def real(self) -> "Tensor":
         """Return a tensor containing the real part of the coefficients."""
-        return self.space.wrap(np.real(self.coeffs))
+        return self.space.wrap(self.coeffs.real)
 
     @property
     def imag(self) -> "Tensor":
         """Return a tensor containing the imaginary part of the coefficients."""
-        return self.space.wrap(np.imag(self.coeffs))
+        if is_torch(self.coeffs) and not self.coeffs.is_complex():
+            return self.space.wrap(namespace(self.coeffs).zeros_like(self.coeffs))
+        return self.space.wrap(namespace(self.coeffs).imag(self.coeffs))
 
     # -------------------------------------------------------------------------
     # Ambient space action
@@ -211,6 +218,10 @@ class Tensor:
             return None
 
         try:
+            if is_torch(self.coeffs):
+                scalars = asarray(other, self.coeffs)
+                shape = np.broadcast_shapes(self.batch_shape, scalars.shape)
+                return scalars.expand(shape), shape
             scalars = np.asarray(other)
         except Exception:
             return None
@@ -233,7 +244,7 @@ class Tensor:
 
     def _broadcast_coeffs_to_batch(self, batch_shape: tuple[int, ...]) -> np.ndarray:
         """Broadcast coefficients to a target batch shape, preserving coeff axis."""
-        return np.broadcast_to(self.coeffs, batch_shape + (self.coeffs.shape[-1],))
+        return namespace(self.coeffs).broadcast_to(self.coeffs, batch_shape + (self.coeffs.shape[-1],))
 
     @staticmethod
     def _ufunc_where_is_supported(where) -> bool:
@@ -434,7 +445,7 @@ class Tensor:
 
             # Safe division: apply standard epsilon regularization
             eps = 1e-12
-            denom_safe = np.where(np.abs(func_pw) < eps, eps, func_pw)
+            denom_safe = namespace(func_pw).where(abs(func_pw) < eps, eps, func_pw)
 
             # Reshape for broadcasting
             self_pw_reshaped = self_pw.reshape(self.batch_shape + (n, c_dim))

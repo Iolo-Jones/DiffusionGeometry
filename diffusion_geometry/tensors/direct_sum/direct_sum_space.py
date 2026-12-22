@@ -11,11 +11,12 @@ from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
+from diffusion_geometry._array import asarray, is_torch, namespace
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
-
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
+
     from .direct_sum_element import DirectSumElement
 
 
@@ -84,8 +85,11 @@ class DirectSumSpace(BaseTensorSpace):
         assert matrices, "Direct sum with no summands"
         n = matrices[0].shape[0]
         total = self.dim
-        dtype = np.result_type(*(matrix.dtype for matrix in matrices))
-        result = np.zeros((n, total, total), dtype=dtype)
+        if is_torch(matrices[0]):
+            result = matrices[0].new_zeros(n, total, total)
+        else:
+            dtype = np.result_type(*(matrix.dtype for matrix in matrices))
+            result = np.zeros((n, total, total), dtype=dtype)
         offset = 0
         for matrix, space in zip(matrices, self._spaces):
             size = space.dim
@@ -99,6 +103,8 @@ class DirectSumSpace(BaseTensorSpace):
         """
         assert matrices, "Direct sum with no summands"
         total = self.dim
+        if is_torch(matrices[0]):
+            return namespace(matrices[0]).block_diag(*matrices)
         dtype = np.result_type(*(matrix.dtype for matrix in matrices))
         result = np.zeros((total, total), dtype=dtype)
         offset = 0
@@ -125,8 +131,8 @@ class DirectSumSpace(BaseTensorSpace):
         Apply the metric to two direct sum elements by summing the metric contributions
         from each individual tensor component.
         """
-        a_arr = np.asarray(a_coeffs)
-        b_arr = np.asarray(b_coeffs)
+        a_arr = asarray(a_coeffs)
+        b_arr = asarray(b_coeffs)
         parts_a = self.split_coeffs(a_arr)
         parts_b = self.split_coeffs(b_arr)
         result = None
@@ -146,6 +152,8 @@ class DirectSumSpace(BaseTensorSpace):
     def orthonormal_basis(self) -> np.ndarray:
         """The combined orthonormal basis for the direct sum space."""
         bases = [space.orthonormal_basis for space in self._spaces]
+        if is_torch(bases[0]):
+            return namespace(bases[0]).block_diag(*bases)
         total = self.dim
         widths = [basis.shape[1] for basis in bases]
         total_width = sum(widths)
@@ -188,8 +196,8 @@ class DirectSumSpace(BaseTensorSpace):
             assert (
                 tensor.coeffs.shape[:-1] == batch_shape
             ), "Tensors must share the same batch shape"
-            parts.append(np.asarray(tensor.coeffs))
-        coeffs = np.concatenate(parts, axis=-1)
+            parts.append(asarray(tensor.coeffs))
+        coeffs = namespace(parts[0]).concatenate(parts, axis=-1)
         return self.wrap(coeffs)
 
     def split_coeffs(self, coeffs: np.ndarray) -> tuple[np.ndarray, ...]:

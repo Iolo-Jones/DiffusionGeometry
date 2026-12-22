@@ -15,8 +15,19 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse import linalg as sparse_linalg
 
+from diffusion_geometry._array import (
+    asarray,
+    eye,
+    is_complex,
+    is_torch,
+    namespace,
+    promote_for_signal,
+)
+
 
 def _max_abs(matrix):
+    if is_torch(matrix):
+        return matrix.abs().amax() if matrix.numel() else matrix.new_zeros(())
     entries = matrix.data if sparse.issparse(matrix) else matrix
     return np.max(np.abs(entries), initial=0)
 
@@ -26,8 +37,8 @@ def _hermitian(matrix, n, name):
     if matrix.shape != (n, n):
         raise ValueError(f"{name} must be of shape ({n}, {n}).")
     scale = _max_abs(matrix)
-    tolerance = 16 * n * np.finfo(matrix.real.dtype).eps * scale
-    if not np.isfinite(scale) or _max_abs(matrix - matrix.conj().T) > tolerance:
+    tolerance = 16 * n * namespace(matrix).finfo(matrix.real.dtype).eps * scale
+    if not namespace(matrix).isfinite(scale) or _max_abs(matrix - matrix.conj().T) > tolerance:
         raise ValueError(f"{name} must be finite and Hermitian.")
     return (matrix + matrix.conj().T) * 0.5
 
@@ -41,11 +52,11 @@ def _orthonormal_trials(gram, energy, cutoff):
             raise ValueError("Sparse shift-invert requires a diagonal Gram matrix.")
         directions = sparse.eye(len(lengths_squared), format="csc")
     else:
-        lengths_squared, directions = np.linalg.eigh(gram)
+        lengths_squared, directions = namespace(gram).linalg.eigh(gram)
 
-    roundoff = len(lengths_squared) * np.finfo(lengths_squared.dtype).eps
+    roundoff = len(lengths_squared) * namespace(gram).finfo(lengths_squared.dtype).eps
     zero = roundoff * _max_abs(lengths_squared)
-    if np.any(lengths_squared < -zero):
+    if (lengths_squared < -zero).any():
         raise ValueError("Gram matrix must be positive semidefinite.")
 
     # If φ₁ = φ₂, adding (1, -1) changes the coefficients but leaves the
@@ -61,12 +72,12 @@ def _orthonormal_trials(gram, energy, cutoff):
     # The user's cutoff may discard additional directions of positive length.
     keep = lengths_squared > max(zero, cutoff)
     basis = directions[:, keep]
-    inverse_lengths = 1 / np.sqrt(lengths_squared[keep])
+    inverse_lengths = 1 / namespace(gram).sqrt(lengths_squared[keep])
     if sparse.issparse(basis):
         basis = basis @ sparse.diags(inverse_lengths)
     else:
-        basis *= inverse_lengths
-    return basis, np.count_nonzero(~null), null_defect
+        basis = basis * inverse_lengths
+    return basis, (~null).sum(), null_defect
 
 
 def _check_nonnegative(energy):
@@ -75,7 +86,11 @@ def _check_nonnegative(energy):
     scale = _max_abs(energy)
     if scale == 0:
         return
-    tolerance = 32 * n * np.finfo(energy.real.dtype).eps * scale
+    tolerance = 32 * n * namespace(energy).finfo(energy.real.dtype).eps * scale
+    if is_torch(energy):
+        if namespace(energy).linalg.eigvalsh(energy)[0] < -tolerance:
+            raise ValueError("Weak energy must be positive semidefinite.")
+        return
     if sparse.issparse(energy):
         # A common graph case: the diagonal dominates all off-diagonal terms.
         row_sums = np.asarray(abs(energy).sum(axis=1)).ravel()
@@ -112,15 +127,19 @@ class _CheckedEnergy:
             raise ValueError("Gram cutoff must be finite and nonnegative.")
 
         gram, energy = self.space.gram, operator.weak
-        dtype = np.result_type(gram.dtype, energy.dtype, float)
-        use_sparse = sparse.issparse(gram) or sparse.issparse(energy)
-        as_matrix = sparse.csc_matrix if use_sparse else np.asarray
+        if not is_torch(gram):
+            dtype = np.result_type(gram.dtype, energy.dtype, float)
+            use_sparse = sparse.issparse(gram) or sparse.issparse(energy)
+            as_matrix = sparse.csc_matrix if use_sparse else np.asarray
+            gram, energy = as_matrix(gram, dtype=dtype), as_matrix(energy, dtype=dtype)
         n = self.space.dim
-        self.gram = _hermitian(as_matrix(gram, dtype=dtype), n, "Gram matrix")
-        self.weak = _hermitian(as_matrix(energy, dtype=dtype), n, "Weak energy")
+        self.gram = _hermitian(gram, n, "Gram matrix")
+        self.weak = _hermitian(energy, n, "Weak energy")
         self.basis, self.rank, self.null_defect = _orthonormal_trials(
             self.gram, self.weak, self.cutoff
         )
+        if is_torch(gram) and self.basis.shape[1] == self.space.dim:
+            self.basis = self.space.orthonormal_basis
         _check_nonnegative(self.weak)
 
         # Test Mx = λGx against the columns of Q. Writing x = Qy gives
@@ -132,6 +151,8 @@ class _CheckedEnergy:
     def _full_spectrum(self):
         """Return all eigenvalues and orthonormal eigenvectors of H."""
         matrix = self.reduced
+        if is_torch(matrix):
+            return namespace(matrix).linalg.eigh(matrix)
         return linalg.eigh(matrix.toarray() if sparse.issparse(matrix) else matrix)
 
 
@@ -158,7 +179,11 @@ class ShiftedResolvent(_CheckedEnergy):
         if not rank:
             return
         try:
-            if sparse.issparse(self.reduced):
+            if is_torch(self.reduced):
+                xp = namespace(self.reduced)
+                shifted = self.reduced + self.shift * eye(rank, self.reduced)
+                self._solve = partial(xp.cholesky_solve, input2=xp.linalg.cholesky(shifted))
+            elif sparse.issparse(self.reduced):
                 shifted = self.reduced + self.shift * sparse.eye(rank)
                 self._solve = sparse_linalg.splu(shifted.tocsc()).solve
             else:
@@ -186,18 +211,21 @@ class ShiftedResolvent(_CheckedEnergy):
         if getattr(tensor, "space", None) != self.space:
             raise ValueError("Expected a tensor from the resolvent domain.")
         coefficients = tensor.coeffs
-        if not self.retained_rank or not coefficients.size:
-            return self.space.wrap(np.zeros_like(coefficients))
+        if not self.retained_rank or 0 in coefficients.shape:
+            return self.space.wrap(namespace(coefficients).zeros_like(coefficients))
 
         # One right side per column. Take inner products with Q, solve
         # (H + θI)y = Q*Gf, then lift u = Qy back to the original trials.
         columns = coefficients.reshape(-1, self.space.dim).T
-        load = self.basis.conj().T @ (self.gram @ columns)
-        if np.iscomplexobj(load) and not np.iscomplexobj(self.reduced):
-            solution = self._solve(load.real) + 1j * self._solve(load.imag)
+        weighted = promote_for_signal(self.gram, columns) @ columns
+        load = promote_for_signal(self.basis, columns).conj().T @ weighted
+        if is_complex(load) and not is_complex(self.reduced):
+            # The factor is real, so solve for each part in its precision.
+            real, imag = asarray(load.real, self.reduced), asarray(load.imag, self.reduced)
+            solution = self._solve(real) + 1j * self._solve(imag)
         else:
             solution = self._solve(load)
-        lifted = self.basis @ solution
+        lifted = promote_for_signal(self.basis, solution) @ solution
         return self.space.wrap(lifted.T.reshape(coefficients.shape))
 
     def _lowest_modes(self, k):
@@ -228,8 +256,9 @@ class ShiftedResolvent(_CheckedEnergy):
         elif isinstance(k, bool) or not isinstance(k, Integral) or not 1 <= k <= n:
             raise ValueError(f"k must be a positive integer at most the retained rank ({n}).")
 
-        # ARPACK needs k < n, and its complex Hermitian path needs k < n - 1.
-        if k >= n - 1:
+        # ARPACK's complex Hermitian path needs k < n - 1. Torch keeps
+        # the reduced solve on device and has no ARPACK dependency.
+        if is_torch(self.reduced) or k >= n - 1:
             solver = "dense"
             values, vectors = self._full_spectrum()
             values, vectors = values[:k], vectors[:, :k]
@@ -254,7 +283,7 @@ class ShiftedResolvent(_CheckedEnergy):
             cutoff=self.cutoff,
             null_defect=self.null_defect,
             solver=solver,
-            projected_residual=np.linalg.norm(self.basis.conj().T @ residual, axis=0),
-            full_residual=np.linalg.norm(residual, axis=0),
+            projected_residual=namespace(residual).linalg.norm(self.basis.conj().T @ residual, 2, 0),
+            full_residual=namespace(residual).linalg.norm(residual, 2, 0),
         )
         return (*result, info)
