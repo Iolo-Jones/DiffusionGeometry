@@ -1,5 +1,4 @@
 from opt_einsum import contract
-import numpy as np
 
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
@@ -94,14 +93,6 @@ def up_delta_weak(
     _, idx_k, children, signs = kp1_children_and_signs(dim, k - 1)
     Ck = idx_k.shape[0]
 
-    # Signed rows (-1)^r Γ(x_{j_r}, φ_i).
-    # Shape: (n, Ck, k, n1) -> [p, J, r, i]
-    gamma_rows = np.take(gamma_mixed[:, :, :n1], idx_k, axis=1) * signs[:, None]
-
-    # Minors det(Γ(x_{j \ j_s}, x_{J \ J_r})).
-    # Shape: (n, Ck, k, Ck, k) -> [p, j, s, J, r]
-    minors = compound_matrices_km1[:, children][:, :, :, children]
-
     # p: point index, i, I: coefficient function indices, j, J: k-form basis indices,
     # r, s: terms in the Laplace expansion
 
@@ -111,11 +102,21 @@ def up_delta_weak(
         "p,piI,pjJ->ijIJ", measure, gamma_functions[:, :n1, :n1], compound_matrices
     )
 
-    # term2: ∫ ∑_{r,s} (-1)^{r+s} Γ(φ_i, x_{J_r}) Γ(x_{j_s}, φ_I) minors dμ
-    # Shape: (n), (n, Ck, k, n1), (n, Ck, k, n1), (n, Ck, k, Ck, k) -> (n1, Ck, n1, Ck)
-    term2 = contract(
-        "p,pJri,pjsI,pjsJr->ijIJ", measure, gamma_rows, gamma_rows, minors
+    # Integrate all products Γ(x_a, φ_i) Γ(x_b, φ_I) det(Γ(x_L, x_K)) at once, for single
+    # coordinates a, b and (k-1)-form indices K, L. The terms of the expansion are entries
+    # of this array, which is much faster than expanding the determinant at each point.
+    # Shape: (n), (n, d, n1), (n, d, n1), (n, C_{k-1}, C_{k-1})
+    #        -> (d, C_{k-1}, d, C_{k-1}, n1, n1)
+    rows = gamma_mixed[:, :, :n1]
+    products = contract(
+        "p,pai,pbI,pLK->aKbLiI", measure, rows, rows, compound_matrices_km1
     )
+
+    # term2: ∑_{r,s} (-1)^{r+s} ∫ Γ(φ_i, x_{J_r}) Γ(x_{j_s}, φ_I) minor dμ,
+    # where the minor is det(Γ(x_{j \ j_s}, x_{J \ J_r}))
+    # Shape: (Ck, k, Ck, k, n1, n1), (k), (k) -> (n1, Ck, n1, Ck)
+    terms = products[idx_k[:, :, None, None], children[:, :, None, None], idx_k, children]
+    term2 = contract("JrjsiI,r,s->ijIJ", terms, signs, signs)
     integral = term1 - term2
 
     return integral.reshape(n1 * Ck, n1 * Ck)
