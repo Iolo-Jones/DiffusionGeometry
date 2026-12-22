@@ -3,7 +3,14 @@ import numpy as np
 from opt_einsum import contract
 from scipy import sparse
 
-from diffusion_geometry._array import indices, is_torch, namespace
+from diffusion_geometry._array import (
+    concatenate,
+    index_sum,
+    indices,
+    is_torch,
+    namespace,
+    row_blocks,
+)
 from diffusion_geometry.utils.basis_utils import (
     get_symmetric_basis_indices,
     get_wedge_basis_indices,
@@ -49,64 +56,63 @@ def carre_du_champ_knn(
         carré du champ (covariance) field.
         Shape: [n, f_shape, h_shape]
     """
-    if is_torch(diffusion_kernel):
-        def increments(values):
-            values = values.reshape(len(values), -1)
-            neighbours = values[nbr_indices]
-            centre = diffusion_kernel[:, None, :] @ neighbours if use_mean_centres else values[:, None]
-            return neighbours - centre
-
-        df = increments(f)
-        dh = df if f is h else increments(h)
-        # One matrix product per point, with no neighbour × F × H array.
-        covariance = df.transpose(1, 2) @ (diffusion_kernel[..., None] * dh)
-        covariance = covariance / (2 if bandwidths is None else 2 * bandwidths[:, None, None])
-        return covariance.reshape((len(f),) + f.shape[1:] + h.shape[1:])
-
-    # Note: this implementation uses the 'expectation of differences' implementation
-    # rather than computing E(fh) - E(f)E(h). This avoids catastrophic cancellation.
-    # If f_shape, h_shape < k the expanded version is marginally better in compute time
-    # and memory, but for f_shape, h_shape >> k (the important case) this 'differences'
-    # implementation is much more memory efficient.
-
+    # Differences are formed before multiplying, rather than E(fh) - E(f)E(h),
+    # to avoid catastrophic cancellation.
     n, k = diffusion_kernel.shape
-    f_shape = f.shape[1:]
-    h_shape = h.shape[1:]
-
-    # Flatten f and h to 2D
     f_flat = f.reshape(n, -1)  # [n, f_flat]
     h_flat = h.reshape(n, -1)  # [n, h_flat]
 
-    # Get neighbour values
-    nbrs_f = f_flat[nbr_indices]  # [n, k, f_flat]
-    nbrs_h = h_flat[nbr_indices]  # [n, k, h_flat]
+    def covariance(rows):
+        weights, nbrs = diffusion_kernel[rows], nbr_indices[rows]
+        diff_f = _increments(f_flat, weights, nbrs, rows, use_mean_centres)
+        diff_h = diff_f if f is h else _increments(h_flat, weights, nbrs, rows, use_mean_centres)
+        # ∑_k w_{pk} (f_k - \bar{f}_p)(h_k - \bar{h}_p), as one matrix product per point.
+        cov = diff_f.swapaxes(1, 2) @ (weights[:, :, None] * diff_h)
+        return cov / (2 if bandwidths is None else 2 * bandwidths[rows, None, None])
 
-    if use_mean_centres:
-        # Compute local means E_i[f] and E_j[h]
-        means_f = (diffusion_kernel[:, :, None] *
-                   nbrs_f).sum(axis=1)  # [n, f_flat]
-        means_h = (diffusion_kernel[:, :, None] *
-                   nbrs_h).sum(axis=1)  # [n, h_flat]
-        # Differences (f_i - E_i[f]) and (h_j - E_j[h])
-        diff_f = nbrs_f - means_f[:, None, :]  # [n, k, f_flat]
-        diff_h = nbrs_h - means_h[:, None, :]  # [n, k, h_flat]
-    else:
-        # Differences (f_i - f_i) and (h_j - h_j)
-        diff_f = nbrs_f - f_flat[:, None, :]  # [n, k, f_flat]
-        diff_h = nbrs_h - h_flat[:, None, :]  # [n, k, h_flat]
+    # Only one block of points holds its neighbours' values at a time.
+    width = k * (f_flat.shape[1] + h_flat.shape[1])
+    cdc_flat = concatenate([covariance(rows) for rows in row_blocks(n, width, diffusion_kernel)])
+    return cdc_flat.reshape((n,) + f.shape[1:] + h.shape[1:])
 
-    # Covariance Cov(f_i, h_j): [n, f_flat, h_flat]
-    # Shape: (n, k, f_flat), (n, k, h_flat), (n, k) -> (n, f_flat, h_flat)
-    # Formula: E_p[(f - E_p[f])(h - E_p[h])] = ∑_k w_{pk} (f_k - \bar{f}_p)(h_k - \bar{h}_p)
-    cdc_flat = contract("pki,pkj,pk->pij", diff_f, diff_h, diffusion_kernel)
-    if bandwidths is None:
-        cdc_flat /= 2
-    else:
-        cdc_flat /= 2 * bandwidths[:, None, None]
 
-    # Reshape result to [n, (f_shape), (h_shape)]
-    result_shape = (n,) + f_shape + h_shape
-    return cdc_flat.reshape(result_shape)
+def _increments(values, weights, nbrs, rows, use_mean_centres):
+    """Neighbour values minus the local mean, or the value at the point itself. [rows, k, f]"""
+    neighbours = values[nbrs]
+    centres = weights[:, None, :] @ neighbours if use_mean_centres else values[rows, None]
+    return neighbours - centres
+
+
+def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
+    """
+    Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
+
+    Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
+    matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
+    The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
+    an edge_index [2, num_edges].
+    """
+    mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
+    if kernel.ndim == 1:
+        j, i = neighbours
+        centres = basis
+        if use_mean_centres:
+            centres = index_sum(kernel[:, None] * basis[j], i, len(basis))
+
+    def energy(rows):
+        if kernel.ndim == 2:
+            differences = _increments(basis, kernel[rows], neighbours[rows], rows, use_mean_centres)
+            differences = differences.reshape(-1, basis.shape[1])
+            weights = (mass[rows, None] * kernel[rows]).reshape(-1)
+        else:
+            differences = basis[j[rows]] - centres[i[rows]]
+            weights = mass[i[rows]] * kernel[rows]
+        return differences.T @ (weights[:, None] * differences)
+
+    # Each block of points or edges contributes one [m, m] matrix.
+    width = basis.shape[1] * (kernel.shape[1] if kernel.ndim == 2 else 1)
+    total = sum(energy(rows) for rows in row_blocks(len(kernel), width, basis))
+    return (total + total.T) / 2
 
 
 def carre_du_champ_graph(

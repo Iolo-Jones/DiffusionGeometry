@@ -55,6 +55,17 @@ class DiffusionGeometryCache(GeometryEngine):
         """
         return self.triple.cdc(self.triple.function_basis, self.triple.function_basis)
 
+    @cache_by_degree
+    def gamma_coefficients(self, n_coefficients: int) -> np.ndarray:
+        """
+        Γ(φ_i, φ_j) for i,j ≤ n_coefficients. Smaller than gamma_functions
+        when the forms use fewer functions than the function space.
+        """
+        if n_coefficients == self.triple.n_function_basis:
+            return self.gamma_functions
+        u = self.triple.function_basis[:, :n_coefficients]
+        return self.triple.cdc(u, u)
+
     @cached_property
     def gamma_coords(self) -> np.ndarray:
         """

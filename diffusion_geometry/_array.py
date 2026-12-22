@@ -84,6 +84,29 @@ def index_sum(values, index, n):
     return out
 
 
+def row_blocks(n, width, like):
+    """
+    Slices covering n rows, each needing temporaries of width entries.
+
+    The largest temporary in a block fits a CPU core's cache (2 MiB), or keeps
+    a GPU busy without filling its memory (64 MiB). Results do not depend on
+    the split, except for rounding.
+    """
+    limit = (64 if is_torch(like) and like.is_cuda else 2) * 1024**2
+    size = max(1, limit // max(1, width * itemsize(like)))
+    return [slice(start, min(start + size, n)) for start in range(0, n, size)]
+
+
+def concatenate(blocks):
+    """Join arrays along the first axis, without a copy when there is only one."""
+    return blocks[0] if len(blocks) == 1 else namespace(blocks[0]).concatenate(blocks)
+
+
+def itemsize(x):
+    """Bytes per entry of x."""
+    return x.element_size() if is_torch(x) else x.itemsize
+
+
 def arange(n, like):
     """0, 1, …, n − 1 as indices on the device of like."""
     if is_torch(like):

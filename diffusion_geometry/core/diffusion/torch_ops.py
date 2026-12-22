@@ -1,5 +1,8 @@
 """Device-native neighbour search, spectral trials and reductions on edges."""
 
+import math
+import warnings
+
 import torch
 
 
@@ -20,20 +23,44 @@ def tune_bandwidth(entries, grid):
 
 
 def _native_search(x, k, block_size):
-    """Distances and indices of the k nearest points, for a block of query rows at a time."""
+    """
+    Distances and indices of the k nearest points, for a block of query rows at a time.
+
+    Matrix products screen for candidates far faster than direct differences,
+    but |q|² + |x|² − 2q·x loses digits to rounding. Subtracting the largest
+    possible error gives lower bounds. The candidates with the smallest bounds
+    are then measured exactly, and the answer is certain if the k-th distance
+    is below every remaining bound. Other queries fall back to direct differences.
+    """
     if block_size is None:
         # Keep the distance table within 64 MiB, down to a single query.
         block_size = max(1, (64 * 1024**2) // (len(x) * x.element_size()))
     if block_size <= 0:
         raise ValueError("knn_block_size must be positive")
-    # Direct differences keep close neighbours distinguishable even
-    # when one far-away point dominates the diameter of the cloud.
-    blocks = [
-        torch.cdist(queries, x, compute_mode="donot_use_mm_for_euclid_dist")
-        .topk(k, largest=False)
-        for queries in x.split(block_size)
-    ]
-    return torch.cat([b.values for b in blocks]), torch.cat([b.indices for b in blocks])
+    n, d = x.shape
+    # The median is a central point that far outliers cannot move.
+    centred = x - x.median(0).values
+    shrink = 1 - (d + 8) * torch.finfo(x.dtype).eps
+    norms = shrink * (centred**2).sum(1)
+    count = min(n, 2 * k)
+
+    def search(rows):
+        queries = x[rows]
+        bounds = (norms[rows, None] + norms).addmm_(centred[rows], centred.T, alpha=-2)
+        bounds, candidates = bounds.topk(count, largest=False)
+        exact = torch.linalg.vector_norm(queries[:, None] - x[candidates], dim=-1)
+        distances, order = exact.topk(k, largest=False)
+        found = candidates.gather(1, order)
+        if count < n:
+            unsure = ~(distances[:, -1] ** 2 <= bounds[:, -1])
+            if unsure.any():
+                table = torch.cdist(
+                    queries[unsure], x, compute_mode="donot_use_mm_for_euclid_dist")
+                distances[unsure], found[unsure] = table.topk(k, largest=False)
+        return distances, found
+
+    blocks = [search(slice(i, i + block_size)) for i in range(0, n, block_size)]
+    return tuple(torch.cat(parts) for parts in zip(*blocks))
 
 
 def _keops_indices(x, k):
@@ -92,21 +119,60 @@ def symmetric_kernel(j, p):
     return ((matrix + matrix.t()) * 0.5).coalesce(), symmetric_degrees(j, p)
 
 
+def leading_eigenvectors(matrix, count, max_iterations=100):
+    """
+    Eigenvectors of the largest eigenvalues of a sparse symmetric matrix
+    with spectrum in [-1, 1], largest first.
+
+    Chebyshev polynomials stay within [-1, 1] on an interval and grow quickly
+    outside it. Applying one that is small on the unwanted interval [-1, low]
+    amplifies the leading modes in a block of vectors, using only products
+    with the matrix. Diagonalising the matrix on the block then improves low.
+    """
+    n, eps = len(matrix), torch.finfo(matrix.dtype).eps
+    # Spare vectors separate the last wanted mode from the unwanted ones.
+    width = min(n, count + max(8, count // 2))
+    # Start from a fixed block, so the same data gives the same basis.
+    generator = torch.Generator(device=matrix.device).manual_seed(0)
+    block = torch.randn(n, width, generator=generator, dtype=matrix.dtype, device=matrix.device)
+    low = 0.0
+    for _ in range(max_iterations):
+        # Map [-1, low] to [-1, 1]. Choose the degree to amplify eigenvalue 1
+        # by 1/√eps, which keeps the block well conditioned.
+        centre, radius = (low - 1) / 2, (low + 1) / 2
+        degree = max(2, int(math.acosh(eps**-0.5) / math.acosh((1 - centre) / radius)))
+        previous, block = block, (matrix @ block - centre * block) / radius
+        for _ in range(degree - 1):
+            previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
+        block = torch.linalg.qr(block).Q
+        image = matrix @ block
+        values, rotation = torch.linalg.eigh(block.T @ image)
+        block, image = block @ rotation, image @ rotation
+        residuals = torch.linalg.vector_norm(image - values * block, dim=0)
+        # Rounding errors accumulate with the degree.
+        if residuals[-count:].max() <= max(20, degree) * eps:
+            break
+        low = min(values[0].item(), 1 - 4 * eps)
+    else:
+        warnings.warn("The eigenfunction basis did not fully converge.")
+    return block[:, -count:].flip(1)
+
+
 def eigenfunctions(kernel, degrees, count):
     """Leading modes of D⁻¹ᐟ² K D⁻¹ᐟ² in the degree probability measure."""
     n = len(degrees)
     count = min(n, max(1, int(count)))
     scale = degrees.rsqrt()
-    # LOBPCG requires at least three rows per requested mode. Its sparse
-    # backward is unavailable. Use a supplied trial basis for large training runs.
+    # The iterative solver has no backward pass. Use a supplied trial basis
+    # for large training runs.
     if n >= 3 * count and kernel.is_sparse and not kernel.requires_grad:
         kernel = kernel.coalesce()
         i, j = kernel.indices()
         values = kernel.values() * scale[i] * scale[j]
         symmetric = torch.sparse_coo_tensor(
             kernel.indices(), values, kernel.shape, is_coalesced=True, check_invariants=False
-        )
-        _, vectors = torch.lobpcg(symmetric, k=count, largest=True)
+        ).to_sparse_csr()
+        vectors = leading_eigenvectors(symmetric, count)
     else:
         matrix = scale[:, None] * kernel.to_dense() * scale[None, :]
         _, vectors = torch.linalg.eigh(matrix)
@@ -204,29 +270,3 @@ def edge_pairing(f, h, p, i, j, centres, rho, mean, block_bytes=None, *, sorted_
         result = _grouped_products(i, weighted, dy, n, sorted_rows)
     result = result / (2 if rho is None else 2 * rho[:, None, None])
     return result.reshape((n,) + f.shape[1:] + h.shape[1:])
-
-
-def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
-    """
-    Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
-
-    Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
-    matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
-    The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
-    an edge_index [2, num_edges].
-    """
-    mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
-    if kernel.ndim == 2:
-        destinations = basis[neighbours]
-        centre = kernel[:, None] @ destinations if use_mean_centres else basis[:, None]
-        differences = (destinations - centre).flatten(0, 1)
-        weights = (mass[:, None] * kernel).flatten()
-    else:
-        j, i = neighbours
-        centre = basis
-        if use_mean_centres:
-            centre = torch.zeros_like(basis).index_add(0, i, kernel[:, None] * basis[j])
-        differences = basis[j] - centre[i]
-        weights = mass[i] * kernel
-    energy = differences.T @ (weights[:, None] * differences)
-    return (energy + energy.T) / 2
