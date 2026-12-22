@@ -82,21 +82,22 @@ For ten rows with 16 features, setup cost increased time from 0.11 to
 
 Run `python -m benchmarks.torch_geometry`. These medians of seven calls
 after warmup used 4,096 points in three dimensions, 16 neighbours, 32
-float32 trials and one AMD EPYC 9V74 CPU thread with PyTorch 2.15.0.
+float32 trials and one Intel Xeon Gold 6326 CPU thread with PyTorch 2.10.0.
 Each pair of training measurements includes backward and a check that
 the outputs and gradients agree.
 
 | Calculation | Time (ms) |
 |---|---:|
-| Pointwise kNN pairings followed by integration | 42.3 |
-| Integrate weighted increments directly | 20.9 |
-| Irregular edge list, all outer products | 398.9 |
-| Irregular edge list, grouped matrix products | 70.2 |
+| Pointwise kNN pairings followed by integration | 58.8 |
+| Integrate weighted increments directly | 39.3 |
+| Irregular edge list, all outer products | 811.4 |
+| Irregular edge list, grouped matrix products | 90.1 |
 
-Neighbour search took 102, 108 and 121 ms for blocks of 256, 1,024 and
-4,096 queries. The direct distance kernel preserves small distances in
-float32 when the cloud contains a distant outlier. The faster expansion
-using squared norms failed that check.
+Neighbour search took 101, 103 and 115 ms for blocks of 256, 1,024 and
+4,096 queries. Expanding squared norms is fast but loses small distances
+to rounding in float32. The search uses it only to pick candidates, measures
+those directly, and falls back to direct differences where rounding could
+change the answer.
 
 CUDA runs synchronise before and after each measurement and report
 additional peak tensor allocation. See the [training example](../TORCH.md).

@@ -227,6 +227,30 @@ def test_curvature_and_higher_forms(device):
     assert x.grad.isfinite().all() and x.grad.norm() > 0
 
 
+def test_up_laplacian_with_singular_minors(device):
+    # Orthonormal coordinates at each point make every off-diagonal minor zero.
+    from diffusion_geometry.operators import up_delta_weak
+
+    n, d, n1 = 5, 4, 3
+    generator = torch.Generator().manual_seed(0)
+    gradients = torch.randn(n, n1, d, dtype=torch.float64, generator=generator).to(device)
+    gradients.requires_grad_()
+    gamma_coords = torch.eye(d, dtype=torch.float64, device=device).expand(n, d, d)
+    pairs = torch.combinations(torch.arange(d))
+    compound = torch.eye(len(pairs), dtype=torch.float64, device=device).expand(n, -1, -1)
+    measure = torch.full((n,), 1 / n, dtype=torch.float64, device=device)
+    weak = up_delta_weak(
+        gradients @ gradients.mT, gradients.mT, gamma_coords,
+        compound, gamma_coords, measure, 2, n1,
+    )
+    # |dφ ∧ dx_J|² = |dφ|² minus its components along J.
+    components = gradients[:, :, pairs.to(device)].square().sum(-1)
+    expected = (gradients.square().sum(-1)[:, :, None] - components).mean(0).flatten()
+    torch.testing.assert_close(weak.diag(), expected)
+    (derivative,) = torch.autograd.grad(weak.trace(), gradients)
+    assert torch.isfinite(derivative).all()
+
+
 def test_repeated_training_steps(device):
     x = torch.tensor([[0.0], [0.25], [0.7], [1.0]], device=device, requires_grad=True)
     optimizer = torch.optim.SGD([x], lr=0.001)
