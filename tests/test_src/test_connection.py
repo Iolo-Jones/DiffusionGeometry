@@ -1,5 +1,6 @@
 import numpy as np
 
+from diffusion_geometry.operators import hessian_coords, hessian_functions
 from tests.helpers import sample_indices, flat_idx_n1d
 
 
@@ -75,3 +76,18 @@ def test_levi_civita_02_weak(setup_geom):
     )
 
     assert np.allclose(lc_comp_sub, lc_sel_flat)
+
+
+def test_hessian_coords_matches_hessian_functions(setup_geom):
+    """The coordinate Hessian is the function Hessian applied to the coordinates."""
+    dg = setup_geom
+    coords, cdc = dg.immersion_coords, dg.triple.cdc
+    gamma_coords = dg.cache.gamma_coords
+    computed = hessian_coords(coords, gamma_coords, cdc)
+    expected = hessian_functions(coords, coords, gamma_coords, gamma_coords, cdc)
+
+    assert np.allclose(computed, expected)
+    # H(x_k)(∇x_i, ∇x_j) is symmetric in (i, j), also after regularisation.
+    assert np.allclose(computed, computed.transpose(0, 2, 1, 3))
+    cached = dg.cache.hessian_coords
+    assert np.allclose(cached, cached.transpose(0, 2, 1, 3))
