@@ -693,13 +693,16 @@ class DiffusionGeometry:
                 codomain=space,
                 weak_matrix=weak_matrix,
             )
-        gamma_submatrices, compound_matrices = self.cache.gamma_coords_compound(k)
+        _, compound_matrices = self.cache.gamma_coords_compound(k)
+        compound_matrices_km1 = None
+        if k > 1:
+            _, compound_matrices_km1 = self.cache.gamma_coords_compound(k - 1)
         weak_matrix = operators.up_delta_weak(
             self.cache.gamma_functions,
             self.cache.gamma_mixed,
             self.cache.gamma_coords,
-            gamma_submatrices,
             compound_matrices,
+            compound_matrices_km1,
             self.triple.measure,
             k,
             self.n_coefficients,
