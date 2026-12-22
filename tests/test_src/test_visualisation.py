@@ -1,4 +1,5 @@
 import numpy as np
+import plotly.graph_objects as go
 
 from diffusion_geometry.visualisation import (
     linked_html,
@@ -27,3 +28,14 @@ def test_linked_html_groups_figures_and_loads_plotly_once():
     assert all('data-camera-group="g"' in d for d in divs)
     assert "cdn.plot.ly" in divs[0] and "cdn.plot.ly" not in divs[1]
     assert all("plotly_relayouting" in d for d in divs)
+
+
+def test_match_scene_ranges_includes_surfaces():
+    surface = go.Figure(go.Surface(x=[0, 1, 5], y=[0, 2], z=[[0, 1, 2], [3, 4, 9]]))
+    points = plot_scatter_3d(np.zeros((1, 3)) - 1)
+    surface.update_layout(scene={})
+    match_scene_ranges(surface, points)
+    scene = points.layout.scene
+    assert scene.xaxis.range == (-1, 5)
+    assert scene.yaxis.range == (-1, 2)
+    assert scene.zaxis.range == (-1, 9)

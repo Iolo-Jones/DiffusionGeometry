@@ -1089,10 +1089,16 @@ def match_scene_ranges(*figs):
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
     for fig in figs:
         for t in fig.data:
-            if t.type in ("scatter3d", "mesh3d", "cone"):
-                xyz = np.column_stack([np.asarray(getattr(t, a), float) for a in "xyz"])
-                lo = np.fmin(lo, np.nanmin(xyz, axis=0))
-                hi = np.fmax(hi, np.nanmax(xyz, axis=0))
+            if "scene" not in t:  # not a 3D trace
+                continue
+            # Surfaces may give x and y as grid axes, so treat each axis separately.
+            for a, name in enumerate("xyz"):
+                if t[name] is None:
+                    raise ValueError(f"{t.type} trace needs explicit {name} coordinates")
+                values = np.asarray(t[name], float)
+                if np.isfinite(values).any():
+                    lo[a] = min(lo[a], np.nanmin(values))
+                    hi[a] = max(hi[a], np.nanmax(values))
     for fig in figs:
         for k in fig.layout:
             if k.startswith("scene"):
@@ -1115,10 +1121,11 @@ _LINK_CAMERAS_JS = """
   const figures = () => [...document.querySelectorAll(
     '[data-camera-group="' + group.dataset.cameraGroup + '"] .js-plotly-plot')];
   const scenesOf = g => Object.keys(g._fullLayout).filter(k => /^scene\\d*$/.test(k));
-  let pending = 0;  // relayouts started here; their echoes are ignored
 
   function broadcast(ev, fromUser) {
-    if (!fromUser && pending) return;
+    // Moving this figure from another one also emits plotly_relayout. Passing
+    // that echo on would reset the camera of the figure being dragged.
+    if (!fromUser && gd._followingCameras) return;
     const key = Object.keys(ev).find(k => /^scene\\d*\\.camera$/.test(k));
     if (!key) return;
     for (const g of figures()) {
@@ -1126,8 +1133,8 @@ _LINK_CAMERAS_JS = """
       if (g === gd) continue;
       const update = {};
       for (const s of scenesOf(g)) update[s + '.camera'] = ev[key];
-      pending++;
-      Plotly.relayout(g, update).finally(() => pending--);
+      g._followingCameras = (g._followingCameras || 0) + 1;
+      Plotly.relayout(g, update).finally(() => g._followingCameras--);
     }
   }
   gd.on('plotly_relayouting', ev => broadcast(ev, true));  // emitted only by user drags
@@ -1164,7 +1171,9 @@ def linked_html(figs, group="dg", include_plotlyjs="cdn"):
     ]
 
 
-def save_linked_html(figs, path, captions=None, cols=None, panel_size=(450, 450), include_plotlyjs="cdn"):
+def save_linked_html(
+    figs, path, captions=None, cols=None, panel_size=(450, 450), include_plotlyjs="cdn"
+):
     """
     Write figs to a standalone HTML page as a grid of panels with linked 3D
     cameras (see linked_html). captions, if given, are HTML strings shown
@@ -1172,17 +1181,19 @@ def save_linked_html(figs, path, captions=None, cols=None, panel_size=(450, 450)
     """
     cols = cols or len(figs)
     w, h = panel_size
-    cells = "".join(
-        f'<figure style="margin:0"><div style="width:{w}px;height:{h}px">{div}</div>'
-        + (f'<figcaption style="text-align:center;font:italic 20px serif">{captions[i]}</figcaption>' if captions else "")
-        + "</figure>"
-        for i, div in enumerate(linked_html(figs, include_plotlyjs=include_plotlyjs))
-    )
-    with open(path, "w") as f:
+    cells = ""
+    for i, div in enumerate(linked_html(figs, include_plotlyjs=include_plotlyjs)):
+        cells += f'<figure style="margin:0"><div style="width:{w}px;height:{h}px">{div}</div>'
+        if captions:
+            style = "text-align:center;font:italic 20px serif"
+            cells += f'<figcaption style="{style}">{captions[i]}</figcaption>'
+        cells += "</figure>"
+    grid = f"display:grid;grid-template-columns:repeat({cols},{w}px)"
+    with open(path, "w", encoding="utf-8") as f:
         f.write(
             '<!DOCTYPE html><html><head><meta charset="utf-8"></head>'
-            f'<body style="margin:0;background:white"><div style="display:grid;grid-template-columns:repeat({cols},{w}px)">'
-            f"{cells}</div></body></html>"
+            '<body style="margin:0;background:white">'
+            f'<div style="{grid}">{cells}</div></body></html>'
         )
 
 
