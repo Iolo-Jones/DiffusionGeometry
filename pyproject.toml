@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffusion_geometry"
-version = "0.2.0rc3"
+version = "0.2.0"
 description = "Computing Diffusion Geometry"
 readme = "README.md"
 authors = [{ name = "Iolo Jones" }, { name = "David Lanners" }]
 requires-python = ">=3.8"
-dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn"]
+dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn", "threadpoolctl"]
 
 [project.optional-dependencies]
 torch = ["torch>=2.2"]

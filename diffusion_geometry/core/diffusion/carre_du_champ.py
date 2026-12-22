@@ -4,16 +4,17 @@ from opt_einsum import contract
 from scipy import sparse
 
 from diffusion_geometry._array import (
-    concatenate,
     index_sum,
     indices,
     is_torch,
+    map_blocks,
+    map_rows,
     namespace,
-    row_blocks,
+    ones,
 )
 from diffusion_geometry.utils.basis_utils import (
     get_symmetric_basis_indices,
-    get_wedge_basis_indices,
+    kp1_children_and_signs,
 )
 
 
@@ -72,7 +73,7 @@ def carre_du_champ_knn(
 
     # Only one block of points holds its neighbours' values at a time.
     width = k * (f_flat.shape[1] + h_flat.shape[1])
-    cdc_flat = concatenate([covariance(rows) for rows in row_blocks(n, width, diffusion_kernel)])
+    cdc_flat = map_rows(covariance, n, width, diffusion_kernel)
     return cdc_flat.reshape((n,) + f.shape[1:] + h.shape[1:])
 
 
@@ -111,7 +112,7 @@ def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_c
 
     # Each block of points or edges contributes one [m, m] matrix.
     width = basis.shape[1] * (kernel.shape[1] if kernel.ndim == 2 else 1)
-    total = sum(energy(rows) for rows in row_blocks(len(kernel), width, basis))
+    total = sum(map_blocks(energy, len(kernel), width, basis))
     return (total + total.T) / 2
 
 
@@ -231,9 +232,12 @@ def _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes):
     return cdc_flat.reshape((len(rows),) + f.shape[1:] + h.shape[1:])
 
 
-def gamma_compound(gamma_coords, k):
+def compound_matrix(gamma_coords, k):
     """
-    Compute the k-th compound matrix submatrices and their determinants for each point.
+    Compute the k-th compound matrix at each point: all k×k minors of Γ.
+
+    These are the inner products of the k-forms dx_J = dx_{j_1} ∧ ... ∧ dx_{j_k},
+    ⟨dx_J, dy_{J'}⟩ = det(Γ(x_J, y_{J'})).
 
     The pairing may be rectangular, Γ(x_i, y_a), for example between the
     coordinates of a sample and the pullback of coordinates on another sample.
@@ -248,40 +252,31 @@ def gamma_compound(gamma_coords, k):
 
     Returns
     -------
-    submatrices : array
-        k×k submatrices for each point and combination pair.
-        Shape: [n, Cd, Ce, k, k] where Cd = comb(d, k), Ce = comb(e, k)
-    dets : array
-        k-th compound matrix determinant for each point det(Γ(x_J, y_{J'})).
-        Shape: [n, Cd, Ce]
-        Entry [p, a, b] is det(Γ[p][J_a, J'_b]) where J_a, J'_b are
-        k-combinations in lex order.
+    minors : array
+        Entry [p, a, b] is det(Γ[p][J_a, J'_b]), where J_a and J'_b are
+        k-combinations in lexicographic order.
+        Shape: [n, Cd, Ce] where Cd = comb(d, k), Ce = comb(e, k)
     """
     n, d, e = gamma_coords.shape
-    det = namespace(gamma_coords).linalg.det
-
     if k == 0:
-        # Convention: 0th compound = 1
-        if is_torch(gamma_coords):
-            return gamma_coords.new_empty(n, 1, 1, 0, 0), gamma_coords.new_ones(n, 1, 1)
-        submatrices = np.empty((n, 1, 1, 0, 0), dtype=gamma_coords.dtype)
-        dets = np.ones((n, 1, 1), dtype=gamma_coords.dtype)
-        return submatrices, dets
+        # Convention: the 0th compound is 1
+        return ones(n, gamma_coords)[:, None, None]
 
-    if k == 1:
-        # 1st compound is just the original matrix
-        return gamma_coords[:, :, :, None, None], gamma_coords
-
-    if k == d == e:
-        # dth compound = determinant of the whole matrix
-        return gamma_coords[:, None, None], det(gamma_coords)[:, None, None]
-
-    rows = indices(get_wedge_basis_indices(d, k), gamma_coords)  # (Cd, k)
-    cols = indices(get_wedge_basis_indices(e, k), gamma_coords)  # (Ce, k)
-
-    # Slice out [n, Cd, Ce] lots of k×k submatrices
-    submatrices = gamma_coords[:, rows[:, None, :, None], cols[None, :, None, :]]
-    return submatrices, det(submatrices)
+    # Build the degrees up one at a time, starting from Γ itself. Expanding each
+    # minor along its first row j_1 leaves minors of the previous degree:
+    # det(Γ[J, J']) = ∑_r (-1)^r Γ(x_{j_1}, y_{j'_r}) det(Γ[J \ j_1, J' \ j'_r])
+    minors = gamma_coords
+    for degree in range(2, k + 1):
+        _, rows, row_children, _ = kp1_children_and_signs(d, degree - 1)
+        _, cols, col_children, signs = kp1_children_and_signs(e, degree - 1)
+        cols, col_children = indices(cols, gamma_coords), indices(col_children, gamma_coords)
+        first_rows = gamma_coords[:, indices(rows[:, 0], gamma_coords)]
+        remaining = minors[:, indices(row_children[:, 0], gamma_coords)]
+        minors = sum(
+            int(signs[r]) * first_rows[:, :, cols[:, r]] * remaining[:, :, col_children[:, r]]
+            for r in range(degree)
+        )
+    return minors
 
 
 def gamma_02(gamma_coords):
