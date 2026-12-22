@@ -101,7 +101,7 @@ class LinearOperator:
             return None
         # Rounding errors are relative to the largest entry, not to each entry.
         eps = namespace(self.weak).finfo(self.domain.gram.dtype).eps
-        rounding = 16 * len(self.weak) * eps * float(_max_abs(self.weak))
+        rounding = 16 * len(self.weak) * eps * _max_abs(self.weak).item()
         return namespace(self.weak).allclose(self.weak, self.weak.conj().T, atol=rounding)
 
     # -------------------------------------------------------------------------

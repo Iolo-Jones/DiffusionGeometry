@@ -76,7 +76,8 @@ def test_training_objective_gradcheck(device):
         f = Function.from_pointwise_basis(x[:, 0].sin(), dg, method="tikhonov", alpha=0.01)
         return dg.inner(f, dg.laplacian(0)(f))
 
-    assert torch.autograd.gradcheck(energy, (x, width))
+    # Gradients from the CPU and GPU add up in either order, which changes the rounding.
+    assert torch.autograd.gradcheck(energy, (x, width), nondet_tol=1e-14)
 
 
 @pytest.mark.parametrize("train", [True, False])
