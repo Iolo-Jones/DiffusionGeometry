@@ -877,6 +877,8 @@ class DiffusionGeometry:
         """
         Compute the Riemann curvature tensor R(X, Y, Z, W) as a scalar function.
 
+        R(X, Y, Z, W) = g(∇_X ∇_Y Z - ∇_Y ∇_X Z - ∇_[X,Y] Z, W)
+
         Parameters
         ----------
         X, Y, Z, W : VectorField
@@ -906,6 +908,10 @@ class DiffusionGeometry:
         """
         Compute the sectional curvature K(X, Y) for the plane spanned by X and Y.
 
+        K(X, Y) = R(X, Y, Y, X) / (g(X, X) g(Y, Y) - g(X, Y)²)
+
+        This is positive on a sphere.
+
         Parameters
         ----------
         X, Y : VectorField
@@ -922,11 +928,11 @@ class DiffusionGeometry:
                 raise ValueError(
                     f"Sectional curvature arguments must be VectorFields, but got {V.space}"
                 )
-        R_XYXY = self.riemann_curvature(X, Y, X, Y)
+        R_XYYX = self.riemann_curvature(X, Y, Y, X)
         denominator = self.g(X, X) * self.g(Y, Y) - self.g(X, Y) ** 2
         xp = namespace(denominator)
         denominator = xp.where(denominator == 0, xp.finfo(denominator.dtype).eps, denominator)
-        return R_XYXY / denominator
+        return R_XYYX / denominator
 
     # -------------------------------------------------------------------------
     # Factory methods to create functions, vector fields, forms, and tensors
