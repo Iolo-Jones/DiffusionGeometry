@@ -276,6 +276,7 @@ class ShiftedResolvent(_CheckedEnergy):
         # Only Q* (Mx - λGx) must vanish. Discarded trials may still
         # detect a residual, so return the full norm as well.
         residual = self.weak @ modes - (self.gram @ modes) * values
+        norm = namespace(residual).linalg.norm
         info = dict(
             shift=self.shift,
             rank=self.rank,
@@ -283,7 +284,7 @@ class ShiftedResolvent(_CheckedEnergy):
             cutoff=self.cutoff,
             null_defect=self.null_defect,
             solver=solver,
-            projected_residual=namespace(residual).linalg.norm(self.basis.conj().T @ residual, 2, 0),
-            full_residual=namespace(residual).linalg.norm(residual, 2, 0),
+            projected_residual=norm(self.basis.conj().T @ residual, 2, 0),
+            full_residual=norm(residual, 2, 0),
         )
         return (*result, info)

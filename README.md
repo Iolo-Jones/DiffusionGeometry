@@ -26,6 +26,9 @@ pip install -e .
 - **scipy**: Scientific computing and sparse matrices.
 - **opt_einsum**: Optimized Einstein summation.
 - **scikit-learn**: Nearest neighbor search and utilities.
+- **threadpoolctl**: Sharing work between CPU threads.
+- **torch**: (Optional) GPUs and gradients, see [TORCH.md](TORCH.md).
+- **pykeops**: (Optional) Faster exact neighbour search on large point clouds.
 - **pytest**: (Optional) For running tests.
 
 ## Quick Start

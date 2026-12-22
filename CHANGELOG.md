@@ -1,4 +1,35 @@
-# Changes for 0.2.0 (unreleased)
+# Changes for 0.2.0
+
+## Orientation of 2-forms and 3-forms
+
+`to_ambient()` now gives dx ∧ dy the matrix with +1 in entry (0, 1). The sign
+used to be reversed for forms of degree 2 and 3. The plots carried a second
+minus sign that hid this, and so did `hodge_star_2_form`. Both are gone, so
+`*(dx ∧ dy)` is 1 in two dimensions and dz in three.
+
+An anticlockwise vortex α has a positive dα, drawn in red. A clockwise one is
+blue. In three dimensions each disk is red on the side from which the form
+turns anticlockwise and blue on the other. If your code calls
+`hodge_star_2_form` or a plot on a matrix built by hand, remove any minus
+sign that compensated for the old convention.
+
+## PyTorch
+
+Passing torch tensors runs the whole calculation on their device, with
+gradients. NumPy users do not need torch. See [TORCH.md](TORCH.md).
+
+## Speed
+
+NumPy now shares blocks of points between threads, as many as BLAS uses.
+Set `OMP_NUM_THREADS` to limit them. Weak operators integrate products over
+the points first and combine the terms of a determinant afterwards.
+
+`compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`. The k×k
+submatrices are no longer formed, and `cache.gamma_coords_compound(k)`
+returns the array of determinants instead of a tuple.
+
+The up-Laplacian on k-forms with k > 1 no longer solves linear systems, so
+it works when Γ is singular.
 
 ## Reproducible trial basis
 

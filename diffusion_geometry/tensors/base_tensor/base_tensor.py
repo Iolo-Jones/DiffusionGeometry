@@ -244,7 +244,8 @@ class Tensor:
 
     def _broadcast_coeffs_to_batch(self, batch_shape: tuple[int, ...]) -> np.ndarray:
         """Broadcast coefficients to a target batch shape, preserving coeff axis."""
-        return namespace(self.coeffs).broadcast_to(self.coeffs, batch_shape + (self.coeffs.shape[-1],))
+        shape = tuple(batch_shape) + (self.coeffs.shape[-1],)
+        return namespace(self.coeffs).broadcast_to(self.coeffs, shape)
 
     @staticmethod
     def _ufunc_where_is_supported(where) -> bool:

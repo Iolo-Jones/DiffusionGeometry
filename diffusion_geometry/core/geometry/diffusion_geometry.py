@@ -369,7 +369,8 @@ class DiffusionGeometry:
         """
         if is_torch(sparse_matrix):
             coo = sparse_matrix.to_sparse_coo().coalesce()
-            return cls.from_graph_kernel(coo.indices().flip(0), coo.values(), immersion_coords, **kwargs)
+            edge_index = coo.indices().flip(0)
+            return cls.from_graph_kernel(edge_index, coo.values(), immersion_coords, **kwargs)
         coo = sparse_matrix.tocoo()
         # Sparse kernels are typically stored as K[i, j] where i is the point
         # at which local expectations are evaluated and j is the neighbour.
