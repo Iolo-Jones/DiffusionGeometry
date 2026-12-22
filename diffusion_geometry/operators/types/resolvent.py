@@ -136,7 +136,8 @@ class _CheckedEnergy:
 
 
 class ShiftedResolvent(_CheckedEnergy):
-    """Factor H + θI once and reuse it for solves and low eigenmodes.
+    """
+    Factor H + θI once and reuse it for solves and low eigenmodes.
 
     Parameters
     ----------
@@ -169,7 +170,8 @@ class ShiftedResolvent(_CheckedEnergy):
             ) from error
 
     def __call__(self, tensor):
-        """Solve (A + θI)u = f in the retained space.
+        """
+        Solve (A + θI)u = f in the retained space.
 
         Parameters
         ----------
@@ -214,7 +216,8 @@ class ShiftedResolvent(_CheckedEnergy):
         return 1 / gains[order] - self.shift, modes[:, order]
 
     def spectrum(self, *, k=None, eigvals_only=False, return_info=False):
-        """Return the k lowest eigenvalues of A in ascending order.
+        """
+        Return the k lowest eigenvalues of A in ascending order.
 
         Arguments and results match LinearOperator.spectrum with
         method="shift_invert". The factorisation and shift are reused.

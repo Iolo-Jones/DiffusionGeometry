@@ -8,7 +8,8 @@ from .diffusion_process import (
 
 
 def integration_weights(n: int, measure) -> np.ndarray:
-    """Return the n masses μᵢ used in ∫ f dμ = ∑ᵢ μᵢ fᵢ.
+    """
+    Return the n masses μᵢ used in ∫ f dμ = ∑ᵢ μᵢ fᵢ.
 
     Once any kernel or degree weights have been computed, the remaining
     choices are uniform probability or an explicit array. Preserve the

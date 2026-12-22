@@ -215,7 +215,8 @@ class IndexMap:
         return AlongMap(self)
 
     def differential(self, field):
-        """Projected velocities along the map, shape (..., source.n, target.dim).
+        """
+        Projected velocities along the map, shape (..., source.n, target.dim).
 
         The entries are the velocity applied to the target immersion
         coordinates. Multiple preimages retain their individual velocities.
@@ -228,7 +229,8 @@ class IndexMap:
                          self.along.target_metric, optimize=True)
 
     def pushforward_field(self, field):
-        """Fit a single vector field on Y from a vector field on X.
+        """
+        Fit a single vector field on Y from a vector field on X.
 
         For each target one-form ω, the result pairs with ω as the
         source field pairs with F*ω. This combines velocities over each
@@ -242,7 +244,8 @@ class IndexMap:
             raise ValueError("Expected a vector field on the source.")
 
     def trial_compression_bound(self) -> float:
-        """Return max ‖f ∘ F‖²_X / ‖f‖²_Y over the target function span.
+        """
+        Return max ‖f ∘ F‖²_X / ‖f‖²_Y over the target function span.
 
         Measure the numerator before projection. If a function of zero
         target norm has a nonzero image, this bound is infinite even when
@@ -290,7 +293,8 @@ def _projected_pullback(source_space, target_space, load):
 
 
 def _trial_basis(gram, load):
-    """Find Gram-orthonormal trials, or return None if Gv = 0 but load @ v ≠ 0.
+    """
+    Find Gram-orthonormal trials, or return None if Gv = 0 but load @ v ≠ 0.
 
     Only roundoff counts as null here. A deliberate cutoff in a subsequent
     fit can omit small directions that still contribute to a norm bound.
@@ -323,7 +327,8 @@ def _coefficient_basis(space):
 
 
 def _integrated_pairings(left, right, metric, weights):
-    """Integrate each coordinate pairing against two basis functions.
+    """
+    Integrate each coordinate pairing against two basis functions.
 
     Flatten (function, coordinate) together on each side, matching the
     coefficient order of FormSpace and Tensor02Space.
@@ -335,7 +340,8 @@ def _integrated_pairings(left, right, metric, weights):
 
 
 class AlongMap:
-    """Compare lengths along the map with lengths after pulling back.
+    """
+    Compare lengths along the map with lengths after pulling back.
 
     For a segment included in a square, dy can have positive length at
     every image point but vanish on the segment. The two Gram matrices
