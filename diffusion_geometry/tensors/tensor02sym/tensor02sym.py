@@ -12,12 +12,12 @@ import numpy as np
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.utils.basis_utils import expand_symmetric_tensor_coeffs
 
-
 if TYPE_CHECKING:
-    from diffusion_geometry.core import DiffusionGeometry
     from diffusion_geometry import operators
-    from .tensor02sym_space import Tensor02SymSpace
+    from diffusion_geometry.core import DiffusionGeometry
     from diffusion_geometry.tensors import Tensor02
+
+    from .tensor02sym_space import Tensor02SymSpace
 
 
 class Tensor02Sym(Tensor):

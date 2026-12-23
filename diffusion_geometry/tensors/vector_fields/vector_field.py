@@ -101,7 +101,7 @@ class VectorField(Tensor):
         Returns a LinearOperator that computes the directional derivative
         of functions along this vector field. Only applies to unbatched vector fields.
         """
-        assert not self.batch_shape, "to_operator only supports unbatched VectorFields."
+        assert not self.batch_shape, "Only single vector fields have an operator."
 
         # Compute the operator conversion as a matrix of shape [n0, n0].
         weak_matrix = contract(

@@ -1061,17 +1061,12 @@ class DiffusionGeometry:
         if degree == 0:
             return self.function(form_data)
 
-        form_data = asarray(form_data, self.function_basis)
         return tensors.Form.from_pointwise_basis(form_data, self, degree)
 
     def tensor02(self, tensor_data):
         """Create a Tensor02 object from data basis values."""
-
-        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02.from_pointwise_basis(tensor_data, self)
 
     def tensor02sym(self, tensor_data):
         """Create a symmetric (0,2)-tensor object from data basis values."""
-
-        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02Sym.from_pointwise_basis(tensor_data, self)

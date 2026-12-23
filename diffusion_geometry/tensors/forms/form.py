@@ -223,7 +223,7 @@ class Form(Tensor):
     # Action
     # -------------------------------------------------------------------------
 
-    def __call__(self, X: "VectorField") -> "Function":
+    def __call__(self, X: "VectorField") -> np.ndarray:
         """
         Evaluate the action of a 1-form on a vector field (interior product).
 
@@ -236,8 +236,9 @@ class Form(Tensor):
 
         Returns
         -------
-        f : Function
-            The resulting scalar function α(X).
+        values : ndarray
+            Value of α(X) at each point.
+            Shape: [..., n]
         """
         if self.degree != 1:
             raise TypeError("Only 1-forms can act on vector fields.")
@@ -294,7 +295,7 @@ class Form(Tensor):
             coexact_part = coexact_potential.codifferential()
         else:
             coexact_potential = None
-            coexact_part = self.space.wrap(namespace(self.coeffs).zeros_like(self.coeffs))
+            coexact_part = self.space.zeros(self.batch_shape)
 
         harmonic_part = self - exact_part - coexact_part
         return exact_potential, coexact_potential, harmonic_part

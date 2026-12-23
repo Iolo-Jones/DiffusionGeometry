@@ -101,8 +101,9 @@ class LinearOperator:
             return None
         # Rounding errors are relative to the largest entry, not to each entry.
         eps = namespace(self.weak).finfo(self.domain.gram.dtype).eps
-        rounding = 16 * len(self.weak) * eps * abs(self.weak).max().item()
-        return namespace(self.weak).allclose(self.weak, self.weak.conj().T, atol=rounding)
+        rounding = 16 * self.domain.dim * eps * abs(self.weak).max()
+        defect = abs(self.weak - self.weak.conj().T) - 1e-5 * abs(self.weak)
+        return bool(defect.max() <= rounding)
 
     # -------------------------------------------------------------------------
     # Arithmetic
@@ -228,7 +229,7 @@ class LinearOperator:
         Solve Mx = λGx for the weak matrix M and Gram matrix G.
 
         The Gram cutoff first removes directions of nearly zero length.
-        For just the lowest modes of a large self-adjoint operator, see
+        For just the lowest modes of a large sparse operator, see
         shifted_resolvent.
 
         Parameters

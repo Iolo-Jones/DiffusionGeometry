@@ -20,11 +20,6 @@ cosine if we scale its basis vector down enough. The default 10⁻⁵ preserves
 the existing convention. Check column scales and compare held-out errors
 before adopting it. The script prints standard deviations too.
 
-For duplicate columns and near dependence, run
-`python -m benchmarks.gram_ablation --save inputs.npz`. This separate
-35-fit experiment uses a single sample and scales each threshold by
-the largest Gram eigenvalue.
-
 ## Should each observation count equally?
 
 Run `python -m benchmarks.measure_comparison`. Sample X = U² with U uniform
@@ -47,7 +42,7 @@ Use different masses if the population of interest differs from the sample.
 Run `python -m benchmarks.shift_comparison`. On an 80-vertex path with
 uniform and degree weights, compare the five smallest eigenvalues with
 the direct solve. For shifts 10⁻⁶, 0.01, 1 and 100, the largest absolute
-difference was below 5 × 10⁻¹³ in one run. The largest shift gave the
+difference was below 10⁻¹² in one run. The largest shift gave the
 largest error. Recovering λ from 1/(λ + θ) can lose precision when θ
 dwarfs λ. This example checks agreement, and leaves speed and optimal
 shift open. Iterative results can vary slightly between runs.
@@ -83,11 +78,10 @@ the outputs and gradients agree.
 | Integrate weighted increments directly | 26.9 |
 | Irregular edge list | 80.2 |
 
-Neighbour search took 9, 11 and 8 ms for blocks of 256, 1,024 and
-4,096 queries. Expanding squared norms is fast but loses small distances
-to rounding in float32. The search uses it only to pick candidates, measures
-those directly, and falls back to direct differences where rounding could
-change the answer.
+On a GPU, the neighbour search expands squared norms, which is fast but loses
+small distances to rounding in float32. It uses them only to pick candidates,
+measures those directly, and falls back to direct differences where rounding
+could change the answer.
 
 CUDA runs synchronise before and after each measurement and report
 additional peak tensor allocation. See the [training example](../TORCH.md).

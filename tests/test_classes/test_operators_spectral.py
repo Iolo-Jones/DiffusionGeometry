@@ -214,6 +214,27 @@ def test_directions_below_the_gram_cutoff_are_left_out():
         light.shifted_resolvent(shift=1).spectrum(2)
 
 
+def test_sparse_operators_stay_sparse(monkeypatch):
+    from scipy import sparse
+
+    edges = sparse.diags([1, -1], [0, 1], shape=(19, 20), dtype=float)
+    block = edges.T @ edges
+    energy = sparse.block_diag([block, block], format="csc")
+    mass = np.linspace(1, 2, 40)
+    op, dense = _weak_on_points(mass, energy), _weak_on_points(mass, energy.toarray())
+
+    monkeypatch.setattr(sparse.csc_matrix, "toarray", lambda *_: pytest.fail("made dense"))
+    resolvent = op.shifted_resolvent(shift=0.1)
+    values, modes = resolvent.spectrum(4)
+    np.testing.assert_allclose(values, dense.spectrum(eigvals_only=True)[:4], atol=1e-10)
+    np.testing.assert_allclose(modes.coeffs * mass @ modes.coeffs.T, np.eye(4), atol=1e-10)
+    f = np.arange(80.0).reshape(2, 40)
+    expected = dense.shifted_resolvent(shift=0.1)(dense.domain.wrap(f)).coeffs
+    np.testing.assert_allclose(resolvent(op.domain.wrap(f)).coeffs, expected)
+    with pytest.raises(np.linalg.LinAlgError):
+        (-1 * op).shifted_resolvent(shift=0.1)
+
+
 def test_shifted_form_laplacian(setup_geom):
     op = setup_geom.laplacian(1)
     values = op.shifted_resolvent(shift=0.2).spectrum(1, eigvals_only=True)

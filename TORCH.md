@@ -26,7 +26,7 @@ for step in range(3):
     dg = DiffusionGeometry.from_point_cloud(
         x, knn_kernel=256, fixed_bandwidth=0.5, function_basis=basis
     )
-    f = Function.from_pointwise_basis(observations, dg, method="tikhonov", alpha=0.01)
+    f = Function.from_pointwise_basis(observations, dg, alpha=0.01)
     c = f.coeffs
     loss = c @ dg.laplacian(0).weak @ c
     loss.backward()
@@ -52,8 +52,8 @@ once outside the loop. Each new function fit can then reuse its Gram inverse.
 If the objective only needs the energy of one observed signal, it is
 cheaper to skip the fit and the weak matrix entirely. For example,
 `dg.measure @ dg.triple.cdc(signal, signal)` pairs the increments of a
-length-n signal directly. Pass `n_function_basis=1` when building a point
-cloud just for this calculation. The constant trial needs no eigensolve.
+length-n signal directly. Pass `function_basis=torch.ones_like(x[:, :1])` when
+building a point cloud just for this calculation, which avoids the eigenproblem.
 
 ## Where the work goes
 
@@ -98,8 +98,7 @@ cloud just for this calculation. The constant trial needs no eigensolve.
   sparse tensor and optional `rows`. Torch sparse support varies
   by device and release, particularly backward through sparse products.
 - Direct spectra, heat flow and shifted solves act on dense retained trial
-  spaces. On torch, requesting a subset of modes slices a dense spectrum.
-  The SciPy backend also offers iterative shift-invert.
+  spaces.
 
 Run `python -m pytest -q tests/test_torch.py` for numerical comparisons
 and gradient checks. CUDA cases run when available. Run

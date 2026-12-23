@@ -1,11 +1,11 @@
 """Does a small Gram eigenvalue signal noise or a useful direction?
 
-Run python -m benchmarks.fit_sensitivity. Every solver sees identical noisy
+Run python -m benchmarks.fit_sensitivity. Every fit sees identical noisy
 training values and the same clean test points within a replicate.
 """
 import numpy as np
 
-from diffusion_geometry.utils.gram import solve_gram
+from diffusion_geometry._array import pinv
 
 
 def trials(x, scale):
@@ -23,11 +23,11 @@ def errors(seed, scale, amplitude):
     gram = basis.T @ basis / x.size
     load = basis.T @ observed / x.size
     fits = {
-        "direct": solve_gram(gram, load, method="direct"),
-        "cutoff 1e-5": solve_gram(gram, load),
-        "cutoff 1e-8": solve_gram(gram, load, cutoff=1e-8),
-        "ridge 1e-5": solve_gram(gram, load, method="tikhonov", alpha=1e-5),
-        "ridge 1e-8": solve_gram(gram, load, method="tikhonov", alpha=1e-8),
+        "direct": np.linalg.solve(gram, load),
+        "cutoff 1e-5": pinv(gram, 1e-5) @ load,
+        "cutoff 1e-8": pinv(gram, 1e-8) @ load,
+        "ridge 1e-5": np.linalg.solve(gram + 1e-5 * np.eye(3), load),
+        "ridge 1e-8": np.linalg.solve(gram + 1e-8 * np.eye(3), load),
     }
     prediction = trials(test, scale)
     return {name: np.sqrt(np.mean((prediction @ fit - truth)**2))

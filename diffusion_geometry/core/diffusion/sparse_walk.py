@@ -64,7 +64,8 @@ class SparseWalk:
         row_sums = index_sum(w, i, n)
         if not xp.isfinite(row_sums).all():
             raise ValueError("Row sums must be finite")
-        if not adjacency and not (abs(row_sums - 1) <= 1e-6).all():
+        rounding = max(1e-6, xp.finfo(w.dtype).eps ** 0.5)
+        if not adjacency and not (abs(row_sums - 1) <= rounding).all():
             raise ValueError("Transition rows must sum to one")
 
         # Keep the steps as lists sorted by starting vertex, with the first

@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from diffusion_geometry._array import contract
 from diffusion_geometry import operators
+from diffusion_geometry._array import contract
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.utils.basis_utils import symmetrise_tensor_coeffs
 
@@ -129,39 +129,22 @@ class Tensor02(Tensor):
         Return the operator form α^{op}: 𝔛(M) → 𝔛(M), defined by
             ⟨α^{op}(X), Y⟩ = ∫ α(X, Y) dμ.
 
-        The weak matrix entries follow
-            α^{op,weak}_{i j, I J}
-            = Σ_{p,a,b,c} α_{a b c} U_{p a} U_{p i} U_{p I}
-                             Γ_p(b, j) Γ_p(c, J) μ_p
-        where
-            - (a,b,c) index α coefficients over basis φ_a dx_b⊗dx_c
-            - (i,j) index the first vector field φ_i ∇x_j
-            - (I,J) index the second vector field φ_I ∇x_J
+        For α = ∑ α_{abc} φ_a dx_b ⊗ dx_c, the weak matrix has the entries
+            ⟨α^{op}(φ_i ∇x_j), φ_I ∇x_J⟩ = ∫ ∑ α_{abc} φ_a φ_i φ_I Γ(x_b, x_j) Γ(x_c, x_J) dμ
+        in row (I, J) and column (i, j).
         """
         assert (
             not self.batch_shape
-        ), "to_operator only supports unbatched Tensor02 objects."
+        ), "Only single (0,2)-tensors have an operator."
 
         dg = self.dg
         n1, d = dg.n_coefficients, dg.dim
-
-        # α coefficients as (a,b,c) ≡ (n1, d, d)
-        alpha = self.coeffs.reshape(n1, d, d)
-
-        # Backend components
-        U = dg.function_basis[:, :n1]  # (p,a)
-        Gamma = self.dg.cache.gamma_coords  # (p,b,j)
-        mu = dg.measure  # (p,)
-
-        # Compute weak 4-tensor:
-        # Shape: (n1, d, d), (p, n1), (p, n1), (p, n1), (p, d, d), (p, d, d), (p) -> (n1, n1, d, d)
-        W4 = contract(
-            "abc,pi,pj,pa,pJb,pIc,p -> iIjJ", alpha, U, U, U, Gamma, Gamma, mu
-        )
-
-        # Reshape to (n1*d, n1*d)
-        weak_matrix = W4.reshape(n1 * d, n1 * d)
-
+        basis, gamma = dg.function_basis[:, :n1], dg.cache.gamma_coords
+        # p: point index, i, j: input vector field, I, J: output vector field
+        weak_matrix = contract(
+            "abc,pI,pi,pa,pbj,pcJ,p->IJij",
+            self.coeffs.reshape(n1, d, d), basis, basis, basis, gamma, gamma, dg.measure,
+        ).reshape(n1 * d, n1 * d)
         return operators.LinearOperator(
             domain=dg.vector_field_space,
             codomain=dg.vector_field_space,
