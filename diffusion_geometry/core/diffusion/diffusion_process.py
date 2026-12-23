@@ -1,5 +1,5 @@
 import numpy as np
-from scipy.sparse import diags, issparse
+from scipy.sparse import csr_matrix, diags, issparse
 from scipy.sparse.csgraph import connected_components
 from scipy.sparse.linalg import LinearOperator, eigsh
 from scipy.spatial import KDTree
@@ -368,12 +368,15 @@ def compute_eigenfunction_basis(
         # Links below rounding error do not connect anything.
         links = K_sym > np.finfo(K_sym.dtype).eps
         count, component = connected_components(links, directed=False)
-        known = np.sqrt(row_sums)[:, None] * (component[:, None] == np.arange(min(count, n0_eff)))
-        known /= np.linalg.norm(known, axis=0)
+        masses = np.bincount(component, row_sums)
+        # Each row has one entry, so a sparse matrix holds the modes in O(n) memory.
+        known = csr_matrix(
+            (np.sqrt(row_sums / masses[component]), (np.arange(n), component)), (n, count)
+        )
         others = LinearOperator(
             (n, n), lambda x: K_sym @ x - 2 * known @ (known.T @ x), dtype=K_sym.dtype
         )
-        vectors = known[:, ::-1]
+        vectors = known[:, :n0_eff].toarray()[:, ::-1]
         if count < n0_eff:
             _, rest = eigsh(others, n0_eff - count, which="LA", v0=start)
             vectors = np.hstack((rest, vectors))
