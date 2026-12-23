@@ -89,6 +89,9 @@ cloud just for this calculation. The constant trial needs no eigensolve.
   near repeated eigenvalues and can give NaN gradients on disconnected
   graphs. Supply trials for large differentiable models. To learn a signal
   on a fixed graph, compute trials once with gradients disabled.
+- `scalar_curvature` also differentiates eigenvectors, those of Γ(xᵢ, xⱼ). Two or more
+  constant coordinates give it a repeated eigenvalue zero and NaN gradients, so
+  leave such coordinates out.
 - On graphs, `from_edges` defaults to vertex indicators for both coordinates
   and trials. Supply both `immersion_coords` and `function_basis` to avoid
   dense identity matrices. For local Γ and Γ₂ use `SparseWalk` with a

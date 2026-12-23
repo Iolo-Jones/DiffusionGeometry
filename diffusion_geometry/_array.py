@@ -130,7 +130,8 @@ def row_blocks(n, width, like, limit=0):
     """
     limit = max(limit, (64 if is_torch(like) and like.is_cuda else 2) * 1024**2)
     size = max(1, limit // max(1, width * itemsize(like)))
-    return [slice(start, min(start + size, n)) for start in range(0, n, size)]
+    # Without rows there is one empty block, so that a sum over blocks keeps its shape.
+    return [slice(start, min(start + size, n)) for start in range(0, max(n, 1), size)]
 
 
 @lru_cache(maxsize=1)

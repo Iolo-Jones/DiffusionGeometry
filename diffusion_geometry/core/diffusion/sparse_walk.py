@@ -79,6 +79,24 @@ class SparseWalk:
             raise ValueError("Expected a finite positive bandwidth per vertex")
         self._rho = rho
 
+    def _check(self, rows):
+        """The given vertices as an array of indices, by default all of them."""
+        n = len(self._rho)
+        if rows is None:
+            return arange(n, like=self._i)
+        try:
+            rows = indices(rows, self._i)
+        except TypeError as error:
+            raise ValueError("Expected a sequence of integer vertex indices") from error
+        if rows.ndim != 1 or ((rows < 0) | (rows >= n)).any():
+            raise ValueError("Expected a one-dimensional sequence of vertex indices")
+        return rows
+
+    def _ranges(self, rows):
+        """Position of the first step out of each vertex, and number of steps."""
+        starts = self._row_starts[rows]
+        return starts, self._row_starts[rows + 1] - starts
+
     def _select(self, rows):
         """
         The steps out of the given vertices, in order and with repetitions.
@@ -86,19 +104,10 @@ class SparseWalk:
         Returns (rows, out, j, p): step e goes from rows[out[e]] to j[e]
         with probability p[e], and out is sorted.
         """
-        n = len(self._rho)
         if rows is None:
-            return arange(n, like=self._i), self._i, self._j, self._p
-        try:
-            rows = indices(rows, self._i)
-        except TypeError as error:
-            raise ValueError("Expected a sequence of integer vertex indices") from error
-        if rows.ndim != 1 or ((rows < 0) | (rows >= n)).any():
-            raise ValueError("Expected a one-dimensional sequence of vertex indices")
-
-        # Concatenate the CSR ranges row_starts[r] : row_starts[r + 1].
-        starts = self._row_starts[rows]
-        counts = self._row_starts[rows + 1] - starts
+            return self._check(None), self._i, self._j, self._p
+        rows = self._check(rows)
+        starts, counts = self._ranges(rows)
         out = repeat(arange(len(rows), like=rows), counts)
         offsets = arange(len(out), like=rows) - repeat(counts.cumsum(0) - counts, counts)
         positions = starts[out] + offsets
@@ -163,8 +172,10 @@ class SparseWalk:
             One pairing per component of f and h at each requested vertex.
         """
         f, h = self._values(f), self._values(h)
-        rows, out, j, p = self._select(rows)
-        return step_pairing(f, h, rows, out, j, p, self._rho[rows], use_mean_centres)
+        rows = self._check(rows)
+        return step_pairing(
+            f, h, rows, *self._ranges(rows), self._j, self._p, self._rho[rows], use_mean_centres
+        )
 
     def gamma2(self, f, h=None, *, rows=None):
         """

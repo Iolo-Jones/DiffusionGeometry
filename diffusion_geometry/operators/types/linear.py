@@ -418,6 +418,9 @@ class LinearOperator:
         # Shape: (N, K) @ (K, K) @ (K, N) @ (N, N) -> (N, N)
         basis = self.domain.orthonormal_basis
         right_lift = contract("ik,ij->kj", basis.conj(), self.domain.gram)
+        if is_torch(basis):
+            # The solver for non-symmetric matrices returns complex eigenvectors.
+            basis, right_lift = basis.to(inv_coords.dtype), right_lift.to(inv_coords.dtype)
         strong_inverse = contract("ik,kl,lj->ij", basis, inv_coords, right_lift)
         if not is_torch(strong_inverse):
             strong_inverse = np.real_if_close(strong_inverse)

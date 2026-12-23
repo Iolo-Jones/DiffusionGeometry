@@ -446,3 +446,25 @@ def test_eigensolver_stops_when_rounding_stalls():
     exact = torch.eye(400)[:, -10:].flip(1)
     torch.testing.assert_close(vectors.abs(), exact, atol=1e-3, rtol=0)
     assert matrix.calls < 400
+
+
+def test_inverse_of_a_non_symmetric_operator(device):
+    from diffusion_geometry.operators import LinearOperator
+
+    x = torch.eye(2, dtype=torch.double, device=device)
+    space = DG.from_point_cloud(x, knn_kernel=2, function_basis=x).function_space
+    matrix = x.new_tensor([[1.0, 1.0], [0.0, 2.0]])
+    inverse = LinearOperator(space, space, strong_matrix=matrix).inverse().matrix
+    torch.testing.assert_close(inverse.real, torch.linalg.inv(matrix))
+
+
+def test_scalar_curvature_matches_numpy(device):
+    x = np.random.default_rng(3).normal(size=(40, 3))
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    points = torch.tensor(x, device=device, requires_grad=True)
+    options = dict(knn_kernel=12, function_basis=x)
+    curvature = DG.from_point_cloud(points, **options).scalar_curvature(2)
+    expected = DG.from_point_cloud(x, **options).scalar_curvature(2)
+    np.testing.assert_allclose(curvature.detach().cpu(), expected, rtol=1e-6)
+    curvature.square().mean().backward()
+    assert points.grad.isfinite().all() and points.grad.norm() > 0

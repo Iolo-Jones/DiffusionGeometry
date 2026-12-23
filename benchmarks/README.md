@@ -61,9 +61,9 @@ features and exclude inputs.
 
 | Γ from a walk | Time (ms) | Peak (MiB) |
 |---|---:|---:|
-| Scalar function, all vertices | 0.9 | 1.6 |
-| 16 features, all vertices | 14.4 | 22.9 |
-| 16 features, ten vertices | 0.3 | 0.1 |
+| Scalar function, all vertices | 0.8 | 1.6 |
+| 16 features, all vertices | 12.4 | 22.9 |
+| 16 features, ten vertices | 0.2 | 0.1 |
 
 Summing one outer product per edge took 42.6 ms for 16 features. We now cut
 the steps of each vertex into packs of equal size, and multiply two small

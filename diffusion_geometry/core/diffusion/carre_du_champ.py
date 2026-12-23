@@ -170,20 +170,21 @@ def carre_du_champ_graph(
         rows = arange(len(f), like=f)
     elif bandwidths is not None:
         bandwidths = bandwidths[rows]
-    # Number the points by their position in rows, or -1 if they are not needed.
-    position = -ones(len(f), like=tgt)
-    position[rows] = arange(len(rows), like=tgt)
-    out = position[tgt]
-    order = out.argsort()
-    order = order[out[order] >= 0]
-    return step_pairing(f, h, rows, out[order], src[order], diffusion_kernel[order],
+    # Sort the edges by the point they start from.
+    order = tgt.argsort()
+    tgt = tgt[order]
+    searchsorted = namespace(tgt).searchsorted
+    starts = searchsorted(tgt, rows)
+    counts = searchsorted(tgt, rows, side="right") - starts
+    return step_pairing(f, h, rows, starts, counts, src[order], diffusion_kernel[order],
                         bandwidths, use_mean_centres)
 
 
-def step_pairing(f, h, rows, out, j, p, bandwidths=None, use_mean_centres=False):
+def step_pairing(f, h, rows, starts, counts, j, p, bandwidths=None, use_mean_centres=False):
     """
-    Carré du champ at the points `rows`, from a list of steps sorted by out:
-    step e goes from rows[out[e]] to j[e] with probability p[e].
+    Carré du champ at the points `rows`, from the steps of a walk sorted by starting
+    point. The steps out of rows[r] are the counts[r] entries of j and p from starts[r]
+    on. Step e ends at j[e] and has probability p[e].
     """
     n = len(rows)
     x = asarray(f, p).reshape(len(f), -1)  # [n, f_flat]
@@ -192,21 +193,20 @@ def step_pairing(f, h, rows, out, j, p, bandwidths=None, use_mean_centres=False)
     # Points have different numbers of steps. Cut the steps of each point into packs
     # of the average number, which fill the rows of a table. The last pack of a
     # point is padded with steps of probability zero.
-    size = max(1, -(-len(j) // max(1, n)))
-    counts = namespace(out).bincount(out, minlength=n)
+    size = max(1, -(-int(counts.sum()) // max(1, n)))
     packs = -(-counts // size)
-    owner = repeat(arange(n, like=out), packs)
-    ends = counts.cumsum(0)
-    skipped = (packs.cumsum(0) - packs) * size - (ends - counts)
-    steps = arange(len(owner) * size, like=out).reshape(-1, size) - skipped[owner, None]
-    padded = steps >= ends[owner, None]
+    owner = repeat(arange(n, like=rows), packs)
+    earlier = arange(len(owner), like=rows) - (packs.cumsum(0) - packs)[owner]
+    steps = size * earlier[:, None] + arange(size, like=rows)  # counted from starts
+    padded = steps >= counts[owner, None]
+    steps = steps + starts[owner, None]
     steps[padded] = 0
     nbrs, weights = j[steps], p[steps] * ~padded  # [packs, size]
 
     def centres(values):
-        if use_mean_centres:
-            return index_sum(p[:, None] * values[j], out, n)
-        return values[rows]
+        if not use_mean_centres:
+            return values[rows]
+        return index_sum((weights[:, None, :] @ values[nbrs])[:, 0], owner, n)
 
     centre_x = centres(x)
     centre_y = centre_x if x is y else centres(y)

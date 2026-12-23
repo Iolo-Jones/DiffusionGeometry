@@ -79,3 +79,7 @@ def test_unsorted_and_parallel_edges(centred):
     np.testing.assert_allclose(actual, expected)
     selected = walk.gamma(f, f, rows=[1, 0, 0], use_mean_centres=centred)
     np.testing.assert_allclose(selected, expected[[1, 0, 0]])
+    selected = carre_du_champ_graph(
+        f, f, weights, edges, use_mean_centres=centred, rows=np.array([1, 0, 0])
+    )
+    np.testing.assert_allclose(selected, expected[[1, 0, 0]])

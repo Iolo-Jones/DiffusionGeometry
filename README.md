@@ -14,6 +14,10 @@ This software implements the methods described in the paper *Computing Diffusion
 *   **Mesh-Free PDEs**: Solve Heat, Wave, and Geodesic Distance equations.
 *   **Visualisation**: Interactive 3D plotting for scalar fields, vector fields, and forms. -->
 
+**New in 0.2:** faster operators, PyTorch with GPUs and gradients, curvature, and maps
+between samples. Some defaults have changed, so read the [release notes](CHANGELOG.md)
+before upgrading.
+
 ## Installation
 
 ```bash

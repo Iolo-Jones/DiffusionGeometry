@@ -1,93 +1,26 @@
-# Changes for 0.2.0
+# Version 0.2.0
 
-## Orientation of 2-forms and 3-forms
+- [Upgrading from 0.1](#upgrading-from-01): what can change your results or your code
+- [Corrections](#corrections)
+- [Speed and memory](#speed-and-memory), and [PyTorch](#pytorch)
+- New calculations: [curvature](#curvature-from-the-immersion), [fits](#fitting-a-function-from-samples),
+  [lowest frequencies](#lowest-frequencies), [maps](#maps-between-samples), [graphs](#calculus-on-graphs)
+- [Choosing the basis for forms](#choosing-the-basis-for-forms), before you count harmonic forms
 
-`to_ambient()` now gives dx ∧ dy the matrix with +1 in entry (0, 1). The sign
-used to be reversed for forms of degree 2 and 3. The plots carried a second
-minus sign that hid this, and so did `hodge_star_2_form`. Both are gone, so
-`*(dx ∧ dy)` is 1 in two dimensions and dz in three.
+## Upgrading from 0.1
 
-An anticlockwise vortex α has a positive dα, drawn in red. A clockwise one is
-blue. In three dimensions each disk is red on the side from which the form
-turns anticlockwise and blue on the other. If your code calls
-`hodge_star_2_form` or a plot on a matrix built by hand, remove any minus
-sign that compensated for the old convention.
+### Each point has mass 1/n
 
-## PyTorch
+Integrals now give every observation the same mass. This changes weak operators
+even when the random walk stays the same. To recover the earlier weights:
 
-Passing torch tensors runs the whole calculation on their device, with
-gradients. NumPy users do not need torch. See [TORCH.md](TORCH.md).
+| Geometry built from | Pass | Mass of each point |
+|---|---|---|
+| Edge lists | `measure="degree"` | Its incoming degree |
+| Point clouds, kNN graphs and kNN kernels | `measure="kernel"` | Its share of the symmetrised kernel degree |
+| Graph kernels and sparse matrices | `measure="kernel"` | Its share of the kernel column sums |
 
-## Speed
-
-NumPy now shares blocks of points between threads, as many as BLAS uses.
-Set `OMP_NUM_THREADS` to limit them, to at most the number of physical
-cores. Weak operators integrate products over
-the points first and combine the terms of a determinant afterwards.
-
-`compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`. The k×k
-submatrices are no longer formed, and `cache.gamma_coords_compound(k)`
-returns the array of determinants instead of a tuple.
-
-The up-Laplacian on k-forms with k > 1 no longer solves linear systems, so
-it works when Γ is singular.
-
-Neighbours come from a threaded tree in up to 8 dimensions and from brute force
-above that. The automatic choice in scikit-learn could be 30 times slower.
-
-The [benchmark](benchmarks/README.md#how-long-does-a-hodge-spectrum-take)
-compares versions, CPUs and a GPU.
-
-![Time for the spectrum of the Hodge Laplacian](benchmarks/hodge_spectrum.png)
-
-Custom code may need two changes. Your own tensor space should define
-`components(fields)` instead of `cdc_components`, which still reads the same.
-Your own carré du champ function now also receives an optional argument `rows`,
-the points at which to evaluate it.
-
-Weak operators are sums over the points. When the pointwise fields take more
-than 1 GiB, we compute them for one block of points at a time and add up the
-matrices. Memory then no longer grows with n times the square of the basis.
-
-A k-form in d dimensions has C(d, k) components. For data in many dimensions,
-do a principal component analysis first and pass the result:
-`from_point_cloud(x, immersion_coords=pca)`. The neighbours still use all of x.
-Coordinates that you pass are used as they are, whereas the default ones are first
-smoothed by one step of the walk.
-
-## Choosing the basis for forms
-
-When forms use as many functions as scalars do, which is the default, the
-divergence of some forms falls outside the basis. Its energy is missed, and
-the form looks nearly harmonic. On the unit sphere with 25 polynomials, eleven
-false eigenvalues appear below 0.4, although the true ones start at 2. They
-vanish with `n_coefficients=16`. Choose `n_coefficients` well below
-`n_function_basis` before counting harmonic forms.
-
-## Corrections
-
-- The automatic bandwidth depended on the units of the data. Shrinking a torus
-  by 100 made its first eigenvalue 200 times too small. Very dense samples were
-  affected too. Other results move by about 1%.
-- Integer function bases gave wrong Laplacians on graphs.
-- Neighbours in more than 8 dimensions lost accuracy far from the origin.
-
-## Reproducible trial basis
-
-Building a geometry twice from the same points now gives the same trial
-basis. The eigenfunction solver used to start from a random vector and stop
-at a loose tolerance, so the lowest Hodge eigenvalues of a 4000-point annulus
-could differ by 40–70% between runs. It now converges fully from a fixed
-start. Building the basis takes about 15–50% longer.
-
-## Changed default for integration
-
-Each observation now contributes **1/n** to an integral. The walk still
-chooses neighbours in the same way. This changes weak Laplacians even when
-the transition matrix stays fixed.
-
-For a path of three vertices the middle vertex used to count twice.
-To reproduce that calculation, pass `measure="degree"`.
+On a path of three vertices, for example, the middle vertex used to count twice:
 
 ```python
 import numpy as np
@@ -101,80 +34,161 @@ for path, expected in [(uniform, [0, .75, 2.25]), (degree, [0, 1, 2])]:
     np.testing.assert_allclose(spectrum, expected, atol=1e-12)
 ```
 
-| To recover earlier weights | Pass | Each point receives |
-|---|---|---|
-| Edge lists | `measure="degree"` | Its incoming degree |
-| Point clouds, kNN graphs and kNN kernels | `measure="kernel"` | Its share of the symmetrised kernel degree |
-| Graph kernels and sparse matrices | `measure="kernel"` | Its share of the kernel column sums |
+You can also pass an array of nonnegative masses. They are not normalised, so
+their scale affects which Gram eigenvalues pass the cutoff `rcond`.
 
-You can also supply an array of nonnegative masses. Its scale is preserved,
-so rescaling it can change which Gram eigenvalues pass the cutoff.
-Bandlimiting now projects with the chosen weights even when basis functions
-overlap. See the [irregular sample comparison](benchmarks/README.md).
+### Orientation of 2-forms and 3-forms
+
+`to_ambient()` gives dx ∧ dy the matrix with +1 in entry (0, 1). The sign used to
+be reversed in degrees 2 and 3, and second minus signs in the plots and in
+`hodge_star_2_form` hid this. All are gone, so *(dx ∧ dy) is 1 in two dimensions
+and dz in three.
+
+An anticlockwise vortex α has a positive dα, drawn in red, and a clockwise one is
+blue. In three dimensions each disk is red on the side from which the form turns
+anticlockwise and blue on the other. If you pass your own matrices to
+`hodge_star_2_form` or a plot, remove any minus sign that made up for the old
+convention.
+
+### Trial functions
+
+- The default basis is now the same every time you build a geometry. The solver
+  used to start at random and stop early, so the lowest Hodge eigenvalues of an
+  annulus with 4000 points could differ by 40–70% between runs.
+- Trial functions are ordered by energy 1 − λ, where λ is their eigenvalue under
+  the walk. An oscillating function with a large negative λ no longer comes first.
+
+### Renamed or changed
+
+- `compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`, and
+  `cache.gamma_coords_compound(k)` returns only the determinants.
+- A custom tensor space defines `components(fields)` instead of `cdc_components`,
+  which you can still read.
+- A custom carré du champ function takes an optional argument `rows`, the points at
+  which to evaluate it.
+
+## Corrections
+
+- The automatic bandwidth depended on the units of the data. Shrinking a torus by
+  100 made its first eigenvalue 200 times too small. Very dense samples were affected
+  too. Other results move by about 1%.
+- The Hessian of the coordinates had two axes swapped. This affected the Levi-Civita
+  connection and its curvature. `sectional_curvature` is now positive on a sphere.
+- The up-Laplacian on k-forms with k > 1 works when Γ is singular.
+- Integer function bases gave wrong Laplacians on graphs.
+- Neighbours in more than 8 dimensions lost accuracy far from the origin.
+- Bandlimiting projects with the chosen weights, even when basis functions overlap.
+
+## Speed and memory
+
+Seconds for 10,000 points on a sphere, with 32 neighbours, 50 functions and 20
+coefficients. The CPU runs used eight threads of an Intel Xeon Gold 6326.
+
+| | 0.1 | 0.2, NumPy | 0.2, A10 GPU |
+|---|---:|---:|---:|
+| Build the geometry and its basis | 0.74 | 0.68 | 0.14 |
+| Spectrum of the 1-form Laplacian | 1.68 | 0.059 | 0.027 |
+| d and up-Laplacian on 2-forms | 2.09 | 0.062 | 0.034 |
+| Hessian | 2.40 | 0.21 | 0.038 |
+| Levi-Civita connection | 0.45 | 0.054 | 0.006 |
+
+The [benchmark](benchmarks/README.md#how-long-does-a-hodge-spectrum-take) compares
+versions, numbers of CPUs and a GPU:
+
+![Time for the spectrum of the Hodge Laplacian](benchmarks/hodge_spectrum.png)
+
+- **Threads.** NumPy shares blocks of points between as many threads as BLAS uses. Set
+  `OMP_NUM_THREADS` to limit them, to at most the number of physical cores.
+- **Memory.** A weak operator is a sum over the points. When its pointwise fields would
+  take more than 1 GiB, we add it up over blocks of points, so memory no longer
+  grows with n times the square of the basis.
+- **Many dimensions.** A k-form in d dimensions has C(d, k) components. Reduce the
+  dimension first, for example by principal component analysis, and pass the result:
+  `from_point_cloud(x, immersion_coords=pca)`. The neighbours still use all of x. Coordinates
+  that you pass are used as they are, while the default ones are smoothed by one
+  step of the walk.
+
+## PyTorch
+
+Pass torch tensors to run the whole calculation on their device, with gradients.
+NumPy users do not need torch. [TORCH.md](TORCH.md) has a training example.
+
+## Curvature from the immersion
+
+`scalar_curvature(d)` computes the scalar curvature of a d-dimensional manifold from
+its second fundamental form and the Gauss equation, as in
+[Manifold Diffusion Geometry](https://arxiv.org/abs/2411.04100). On a surface it is
+twice the Gaussian curvature. `tangent_frame(d)` and `second_fundamental_form(d)` give
+the tensors behind it.
+
+Prefer it to `sectional_curvature` on random samples of an isometrically immersed
+manifold. With 1000 points and 100 functions, the median error of the Gaussian curvature was
+
+| | Unit sphere | Torus, −1 ≤ K ≤ 1/3 | Flat square |
+|---|---:|---:|---:|
+| `scalar_curvature(2) / 2` | 0.15 | 0.14 | 0.00 |
+| `sectional_curvature` | 0.82 | 0.16 | 1.42 |
 
 ## Fitting a function from samples
 
-When two basis functions nearly agree, a small change in the readings can
-produce a large change in their fitted coefficients. The default fit still
-discards Gram eigenvalues at or below 10⁻⁵. To shrink coefficients gradually,
-use `Function.from_pointwise_basis(values, geometry, method="tikhonov", alpha=0.01)`.
-Choose the penalty on held-out data. A fit using only the first few basis
-functions now solves the smaller least-squares problem directly.
+When two basis functions nearly agree, a small change in the readings can change
+the fitted coefficients a lot. The default fit still discards Gram eigenvalues at or
+below 10⁻⁵. To shrink coefficients gradually instead, use
+`Function.from_pointwise_basis(values, dg, method="tikhonov", alpha=0.01)` and choose
+the penalty on held-out data. The [comparison](benchmarks/README.md#can-the-cutoff-recognise-noise)
+shows when the cutoff helps and when it removes a useful signal.
 
-The [fit comparison](benchmarks/README.md) shows when the cutoff helps and
-when it removes a useful signal. Check the scale of the basis before tuning.
+## Lowest frequencies
 
-## Finding the lowest frequencies
+`laplacian.spectrum(method="shift_invert", k=5, shift=0.1)` finds the five lowest
+modes, including zero modes. The shift makes the solve stable when there are zero
+modes, and is removed from the reported eigenvalues. It pays off on large sparse
+matrices, while small dense ones solve faster directly.
 
-Use `laplacian.spectrum(method="shift_invert", k=5, shift=0.1)` to find
-five low modes, including zero modes. The shift is removed from the
-reported eigenvalues. This solver checks that two representations of the
-same field give the same energy. Sparse inputs require diagonal mass.
-Calling `spectrum()` still gives the direct spectrum on the retained basis.
+`laplacian.heat_flow(time=...)` is the operator that smooths a field, and
+`laplacian.harmonic_projection(tol=...)` keeps only the modes with eigenvalues near zero.
+Choose the tolerance in a visible gap of the spectrum. Both compute a full dense
+spectrum.
 
-The shift makes the solve stable when there are zero modes. It pays off on
-large sparse matrices, while small dense ones solve faster directly. Both
-methods return the same modes, so a shift cannot remove false harmonic forms.
-For those, see the choice of basis above.
+## Maps between samples
 
-For small problems, `heat_flow(time=...)` smooths a field and
-`harmonic_projection(tol=...)` keeps its near-zero modes. Both compute
-a full dense spectrum. Choose the tolerance in a visible spectral gap.
+`IndexMap(source, target, indices)` is a map F between two samples, where point i goes
+to `indices[i]`.
 
-## Local calculations on large graphs
+| To move | Use |
+|---|---|
+| Values of a function f back, as f ∘ F | `pullback_values(values)` |
+| Coefficients of a function, k-form or 2-tensor back | `function_pullback()`, `form_pullback(k)`, `tensor_pullback()` |
+| Values forward, averaged over each fibre | `fibre_average(values)` |
+| Values forward, by the weighted adjoint | `pushforward_values(values)` |
+| A vector field forward, with one velocity per source point | `differential(v)` |
+| A vector field forward, fitted by one field on the target | `pushforward_field(v)` |
 
-`SparseWalk.gamma(f, f, rows=[i])` measures local variation using only the
-neighbours of vertex i. `gamma2` needs two steps. On graphs
-Γ is a stack of matrix products, as it is for nearest neighbours. Unsigned data
-can now decrease along an edge.
+Fitting coefficients in the basis of the other sample can lose detail.
 
-## Circulation around triangles
+## Calculus on graphs
 
-`GraphComplex` computes gradients, circulation and weighted Laplacians on
-a reversible graph through degree two. A gradient has zero circulation.
-Both directions of an edge are stored, so separate the symmetric part
-with `split_edges` before interpreting harmonic fields as cycles.
+`SparseWalk` computes the generator, Γ and Γ₂ of a random walk directly on its
+edges. For example, `walk.gamma(f, f, rows=[i])` uses only the neighbours of vertex i.
 
-## Moving readings between samples
+`GraphComplex` adds gradients, circulation around triangles and weighted Laplacians up
+to degree two on a reversible graph. A gradient has zero circulation. Both directions
+of an edge are stored, so separate the symmetric part with `split_edges` before
+reading harmonic fields as cycles.
 
-For a map F from sites to sensors, `IndexMap.pullback_values` evaluates
-f ∘ F at every site. Use `function_pullback()` when you need coefficients
-in the site basis. A projection can lose detail. In the other direction,
-`fibre_average` averages site readings for each sensor and
-`pushforward_values` gives the weighted adjoint.
+## Choosing the basis for forms
 
-## Moving forms, tensors and velocities
+A sphere has no harmonic 1-forms, but two effects can make some appear. We took 3000
+evenly spread points on the unit sphere and the 25 polynomials of degree up to 4. The
+true eigenvalues start at 2.
 
-`form_pullback(k)` acts on k-forms and `tensor_pullback(symmetric=True)`
-acts on symmetric covariant two-tensors. Omit the keyword for general
-covariant two-tensors. A vector field goes in the other direction.
-`differential(v)` keeps one velocity per source point, while
-`pushforward_field(v)` fits a single field on the target.
+- **Too many coefficients.** By default forms use as many functions as scalars do. The
+  divergence of some forms then falls outside the basis, and its energy is missed.
+  Eleven false eigenvalues appear at 0.28. They vanish with `n_coefficients=16`, the
+  polynomials of degree up to 3. Choose `n_coefficients` well below `n_function_basis`.
+- **Directions normal to the data.** The points of a curved surface vary a little in the
+  normal direction, so Γ has a small eigenvalue there, here 0.002. The default cutoff
+  `rcond=1e-5` keeps it, and one normal field has eigenvalue 0.003. It vanishes with
+  `rcond=0.01`. Choose `rcond` between the small and large eigenvalues of the Gram matrix.
 
-## Ordering the trial functions
-
-For the symmetric normalised walk, a transition eigenvalue λ corresponds
-to energy 1 − λ. Both dense and iterative solves now start with the largest
-λ. This matters when an oscillatory mode has a large negative eigenvalue.
-The basis is orthonormal for the symmetrised degree probability measure.
-On a disconnected graph the zero-energy space can have several dimensions.
+Shift-invert finds the same modes as a direct solve, so it does not remove false ones.

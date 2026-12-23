@@ -142,6 +142,12 @@ def test_integrals_add_up_over_shards_of_the_points(k):
         np.testing.assert_allclose(sum(pieces), total, atol=1e-12)
 
 
+def test_graph_without_edges_has_no_energy():
+    edges = np.empty((2, 0), dtype=int)
+    dg = DiffusionGeometry.from_graph_kernel(edges, np.empty(0), np.arange(3.0)[:, None])
+    np.testing.assert_array_equal(dg.laplacian(0).weak, np.zeros((3, 3)))
+
+
 def test_integrate_with_a_large_output():
     # The output of 90,000 entries outgrows a block, so fewer blocks are used.
     x = np.random.default_rng(10).normal(size=(500, 300))
