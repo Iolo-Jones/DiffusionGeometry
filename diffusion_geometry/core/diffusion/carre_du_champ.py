@@ -4,6 +4,7 @@ from opt_einsum import contract
 from scipy import sparse
 
 from diffusion_geometry._array import (
+    arange,
     index_sum,
     indices,
     is_torch,
@@ -19,7 +20,7 @@ from diffusion_geometry.utils.basis_utils import (
 
 
 def carre_du_champ_knn(
-    f, h, diffusion_kernel, nbr_indices, bandwidths=None, use_mean_centres=True
+    f, h, diffusion_kernel, nbr_indices, bandwidths=None, use_mean_centres=True, rows=None
 ):
     """
     General carré du champ computation between two arbitrary functions.
@@ -50,12 +51,14 @@ def carre_du_champ_knn(
         Shape: [n]
     use_mean_centres : bool
         Whether to use local means as centres for covariance.
+    rows : int array, optional
+        Points p at which to evaluate Γ, by default all n.
 
     Returns
     -------
     cdc : array
         carré du champ (covariance) field.
-        Shape: [n, f_shape, h_shape]
+        Shape: [rows, f_shape, h_shape]
     """
     # Differences are formed before multiplying, rather than E(fh) - E(f)E(h),
     # to avoid catastrophic cancellation.
@@ -63,18 +66,20 @@ def carre_du_champ_knn(
     f_flat = f.reshape(n, -1)  # [n, f_flat]
     h_flat = h.reshape(n, -1)  # [n, h_flat]
 
-    def covariance(rows):
-        weights, nbrs = diffusion_kernel[rows], nbr_indices[rows]
-        diff_f = _increments(f_flat, weights, nbrs, rows, use_mean_centres)
-        diff_h = diff_f if f is h else _increments(h_flat, weights, nbrs, rows, use_mean_centres)
+    def covariance(block):
+        p = block if rows is None else rows[block]
+        weights, nbrs = diffusion_kernel[p], nbr_indices[p]
+        diff_f = _increments(f_flat, weights, nbrs, p, use_mean_centres)
+        diff_h = diff_f if f is h else _increments(h_flat, weights, nbrs, p, use_mean_centres)
         # ∑_k w_{pk} (f_k - \bar{f}_p)(h_k - \bar{h}_p), as one matrix product per point.
         cov = diff_f.swapaxes(1, 2) @ (weights[:, :, None] * diff_h)
-        return cov / (2 if bandwidths is None else 2 * bandwidths[rows, None, None])
+        return cov / (2 if bandwidths is None else 2 * bandwidths[p, None, None])
 
     # Only one block of points holds its neighbours' values at a time.
     width = k * (f_flat.shape[1] + h_flat.shape[1])
-    cdc_flat = map_rows(covariance, n, width, diffusion_kernel)
-    return cdc_flat.reshape((n,) + f.shape[1:] + h.shape[1:])
+    size = n if rows is None else len(rows)
+    cdc_flat = map_rows(covariance, size, width, diffusion_kernel)
+    return cdc_flat.reshape((size,) + f.shape[1:] + h.shape[1:])
 
 
 def _increments(values, weights, nbrs, rows, use_mean_centres):
@@ -84,14 +89,17 @@ def _increments(values, weights, nbrs, rows, use_mean_centres):
     return neighbours - centres
 
 
-def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
+def integrated_energy(
+    basis, measure, kernel, neighbours, bandwidths, use_mean_centres, rows=None
+):
     """
     Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
 
     Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
     matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
     The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
-    an edge_index [2, num_edges].
+    an edge_index [2, num_edges]. For the former, rows restricts the integral
+    to some of the points.
     """
     mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
     if kernel.ndim == 1:
@@ -100,25 +108,27 @@ def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_c
         if use_mean_centres:
             centres = index_sum(kernel[:, None] * basis[j], i, len(basis))
 
-    def energy(rows):
+    def energy(block):
         if kernel.ndim == 2:
-            differences = _increments(basis, kernel[rows], neighbours[rows], rows, use_mean_centres)
+            p = block if rows is None else rows[block]
+            differences = _increments(basis, kernel[p], neighbours[p], p, use_mean_centres)
             differences = differences.reshape(-1, basis.shape[1])
-            weights = (mass[rows, None] * kernel[rows]).reshape(-1)
+            weights = (mass[p, None] * kernel[p]).reshape(-1)
         else:
-            differences = basis[j[rows]] - centres[i[rows]]
-            weights = mass[i[rows]] * kernel[rows]
+            differences = basis[j[block]] - centres[i[block]]
+            weights = mass[i[block]] * kernel[block]
         return differences.T @ (weights[:, None] * differences)
 
     # Each block of points or edges contributes one [m, m] matrix.
     width = basis.shape[1] * (kernel.shape[1] if kernel.ndim == 2 else 1)
-    total = sum(map_blocks(energy, len(kernel), width, basis))
+    size = len(kernel) if rows is None or kernel.ndim == 1 else len(rows)
+    total = sum(map_blocks(energy, size, width, basis))
     return (total + total.T) / 2
 
 
 def carre_du_champ_graph(
     f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True,
-    *, block_bytes=1024**2,
+    *, block_bytes=1024**2, rows=None,
 ):
     """
     General carré du champ computation between two arbitrary functions (General Graph).
@@ -153,25 +163,35 @@ def carre_du_champ_graph(
     block_bytes : int or None
         Memory budget for the per-edge outer products (default 1 MiB).
         None computes all edges at once.
+    rows : int array, optional
+        Points p at which to evaluate Γ, by default all n.
 
     Returns
     -------
     cdc : array
         carré du champ (covariance) field.
-        Shape: [n, f_shape, h_shape]
+        Shape: [rows, f_shape, h_shape]
     """
+    n = len(f)
     src, tgt = edge_index
+    if rows is None:
+        rows = arange(n, like=f)
+    elif bandwidths is not None:
+        bandwidths = bandwidths[rows]
     if is_torch(diffusion_kernel):
         from .torch_ops import edge_pairing
 
-        rows = namespace(f).arange(len(f), device=f.device)
+        if len(rows) < n:
+            # Keep the edges of these points, numbered by their position in rows.
+            position = rows.new_full((n,), -1).index_copy_(0, rows, arange(len(rows), like=f))
+            kept = position[tgt] >= 0
+            src, tgt, diffusion_kernel = src[kept], position[tgt[kept]], diffusion_kernel[kept]
         return edge_pairing(f, h, diffusion_kernel, tgt, src, rows,
                             bandwidths, use_mean_centres, block_bytes)
-    n = len(f)
     # Store the kernel as a sparse matrix P[i, j] so that the edges of each
     # point i are contiguous. Parallel edges are summed.
-    P = sparse.csr_matrix((diffusion_kernel, (tgt, src)), shape=(n, n))
-    return _graph_pairing(f, h, P, np.arange(n), bandwidths, use_mean_centres, block_bytes)
+    P = sparse.csr_matrix((diffusion_kernel, (tgt, src)), shape=(n, n))[rows]
+    return _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes)
 
 
 def step_pairing(f, h, rows, out, j, p, bandwidths, use_mean_centres, block_bytes):

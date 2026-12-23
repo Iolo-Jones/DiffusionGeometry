@@ -5,6 +5,8 @@ The space of differential k-forms.
 """
 
 from __future__ import annotations
+
+from math import comb
 from typing import TYPE_CHECKING
 
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
@@ -41,11 +43,14 @@ class FormSpace(BaseTensorSpace):
         return self._degree
 
     @property
-    def cdc_components(self) -> np.ndarray:
+    def component_dim(self) -> int:
+        return comb(self.dg.dim, self.degree)
+
+    def components(self, fields) -> np.ndarray:
         """
         Pointwise carré du champ components for k-forms, Γᵏ(x) = (Γ(x; dx_J1, dx_J2)) with J1, J2 in C(d, k).
         """
-        return self.dg.cache.gamma_coords_compound(self.degree)
+        return fields.gamma_coords_compound(self.degree)
 
     def wrap(self, coeffs: "np.ndarray") -> "Form":
         from .form import Form

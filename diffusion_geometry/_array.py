@@ -119,15 +119,16 @@ def index_sum(values, index, n):
     return out
 
 
-def row_blocks(n, width, like):
+def row_blocks(n, width, like, limit=None):
     """
     Slices covering n rows, each needing temporaries of width entries.
 
-    The largest temporary in a block fits a CPU core's cache (2 MiB), or keeps
-    a GPU busy without filling its memory (64 MiB). Results do not depend on
-    the split, except for rounding.
+    By default the largest temporary in a block fits a CPU core's cache (2 MiB),
+    or keeps a GPU busy without filling its memory (64 MiB). Results do not
+    depend on the split, except for rounding.
     """
-    limit = (64 if is_torch(like) and like.is_cuda else 2) * 1024**2
+    if limit is None:
+        limit = (64 if is_torch(like) and like.is_cuda else 2) * 1024**2
     size = max(1, limit // max(1, width * itemsize(like)))
     return [slice(start, min(start + size, n)) for start in range(0, n, size)]
 

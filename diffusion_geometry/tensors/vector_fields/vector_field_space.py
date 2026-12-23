@@ -25,11 +25,14 @@ class VectorFieldSpace(BaseTensorSpace):
     """
 
     @property
-    def cdc_components(self) -> np.ndarray:
+    def component_dim(self) -> int:
+        return self.dg.dim
+
+    def components(self, fields) -> np.ndarray:
         """
         Pointwise carré du champ components for vector fields, Γ(dxᵢ, dxⱼ).
         """
-        return self.dg.cache.gamma_coords
+        return fields.gamma_coords
 
     def wrap(self, coeffs: "np.ndarray") -> "VectorField":
         from .vector_field import VectorField

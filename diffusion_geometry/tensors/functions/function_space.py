@@ -10,7 +10,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from diffusion_geometry._array import integrate, is_torch
+from diffusion_geometry._array import integrate, ones
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
 from .function import Function
@@ -39,13 +39,14 @@ class FunctionSpace(BaseTensorSpace):
         return self.dg.n_function_basis
 
     @property
-    def cdc_components(self) -> np.ndarray:
+    def component_dim(self) -> int:
+        return 1
+
+    def components(self, fields) -> np.ndarray:
         """
         Pointwise metric components for functions (always 1 at each point).
         """
-        if is_torch(self.dg.function_basis):
-            return self.dg.function_basis.new_ones(self.dg.n, 1, 1)
-        return np.ones((self.dg.n, 1, 1))
+        return ones(len(fields.function_basis), fields.function_basis)[:, None, None]
 
     # -------------------------------------------------------------------------
     # Metric and Gram matrix

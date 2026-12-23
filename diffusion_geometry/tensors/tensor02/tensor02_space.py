@@ -28,12 +28,11 @@ class Tensor02Space(BaseTensorSpace):
     def component_dim(self) -> int:
         return self.dg.dim**2
 
-    @property
-    def cdc_components(self) -> "np.ndarray":
+    def components(self, fields) -> "np.ndarray":
         """
         Pointwise carré du champ components for (0,2)-tensors, Γ(dxᵢ ⊗ dxⱼ, dxₖ ⊗ dxₗ) = Γⁱᵏ(x) Γʲˡ(x).
         """
-        return gamma_02(self.dg.cache.gamma_coords)
+        return gamma_02(fields.gamma_coords)
 
     def wrap(self, coeffs: "np.ndarray") -> "Tensor02":
         from .tensor02 import Tensor02

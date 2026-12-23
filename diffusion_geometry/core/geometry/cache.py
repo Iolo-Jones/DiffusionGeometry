@@ -34,12 +34,29 @@ def cache_by_degree(method):
 
 class DiffusionGeometryCache(GeometryEngine):
     """
-    Cache engine for computing and caching Diffusion Geometry tensors.
+    Cache engine for computing and caching Diffusion Geometry tensors,
+    at all n points or only at the given rows.
     """
 
-    def __init__(self, data: ImmersedMarkovTriple, xp=None):
+    def __init__(self, data: ImmersedMarkovTriple, xp=None, rows=None):
         super().__init__(xp=namespace(data.function_basis) if xp is None else xp)
         self.triple = data
+        self.rows = rows
+
+    def at(self, rows) -> "DiffusionGeometryCache":
+        """The same fields at some of the points, computed on demand."""
+        return DiffusionGeometryCache(self.triple, self.xp, rows)
+
+    @property
+    def measure(self) -> np.ndarray:
+        """Masses μ of the points. Shape: [rows]"""
+        return self.triple.measure if self.rows is None else self.triple.measure[self.rows]
+
+    @property
+    def function_basis(self) -> np.ndarray:
+        """Values φ_i of the coefficient functions. Shape: [rows, n_function_basis]"""
+        basis = self.triple.function_basis
+        return basis if self.rows is None else basis[self.rows]
 
     @cached_property
     def gamma_functions(self) -> np.ndarray:
@@ -52,7 +69,8 @@ class DiffusionGeometryCache(GeometryEngine):
         CdC : np.ndarray
             Carré du champ tensor. Shape: [n, n_function_basis, n_function_basis]
         """
-        return self.triple.cdc(self.triple.function_basis, self.triple.function_basis)
+        u = self.triple.function_basis
+        return self.triple.cdc(u, u, self.rows)
 
     @cache_by_degree
     def gamma_coefficients(self, n_coefficients: int) -> np.ndarray:
@@ -63,7 +81,7 @@ class DiffusionGeometryCache(GeometryEngine):
         if n_coefficients == self.triple.n_function_basis:
             return self.gamma_functions
         u = self.triple.function_basis[:, :n_coefficients]
-        return self.triple.cdc(u, u)
+        return self.triple.cdc(u, u, self.rows)
 
     @cached_property
     def gamma_coords(self) -> np.ndarray:
@@ -76,9 +94,8 @@ class DiffusionGeometryCache(GeometryEngine):
         CdC : np.ndarray
             Carré du champ tensor. Shape: [n, dim, dim]
         """
-        return self.triple.cdc(
-            self.triple.immersion_coords, self.triple.immersion_coords
-        )
+        x = self.triple.immersion_coords
+        return self.triple.cdc(x, x, self.rows)
 
     @cached_property
     def gamma_coords_regularised(self) -> np.ndarray:
@@ -107,7 +124,9 @@ class DiffusionGeometryCache(GeometryEngine):
         CdC : np.ndarray
             Carré du champ tensor. Shape: [n, dim, n_function_basis]
         """
-        return self.triple.cdc(self.triple.immersion_coords, self.triple.function_basis)
+        return self.triple.cdc(
+            self.triple.immersion_coords, self.triple.function_basis, self.rows
+        )
 
     @cached_property
     def gamma_ambient(self) -> np.ndarray:

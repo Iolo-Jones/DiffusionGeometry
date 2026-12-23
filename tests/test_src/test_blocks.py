@@ -105,3 +105,49 @@ def test_automatic_bandwidth_has_no_units(scale):
         for c in (1, scale)
     ]
     np.testing.assert_allclose(scaled * scale**2, values, atol=1e-9)
+
+
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("graph", [False, True])
+def test_streamed_operators_equal_stored_ones(monkeypatch, backend, graph):
+    from diffusion_geometry.core.geometry import diffusion_geometry as module
+
+    x = np.random.default_rng(8).normal(size=(200, 3))
+    edges = np.stack((np.arange(200), (np.arange(200) + 1) % 200))
+    edges = np.hstack((edges, edges[::-1]))
+    if backend == "torch":
+        torch = pytest.importorskip("torch")
+        x, edges = torch.as_tensor(x), torch.as_tensor(edges)
+
+    def geometry():
+        if graph:
+            return DiffusionGeometry.from_edges(edges, immersion_coords=x, function_basis=x)
+        return DiffusionGeometry.from_point_cloud(x, knn_kernel=12, function_basis=x)
+
+    def matrices(dg):
+        spaces = [dg.form_space(2), dg.vector_field_space, dg.tensor02_space, dg.tensor02sym_space]
+        return [dg.laplacian(k).weak for k in range(4)] + [space.gram for space in spaces]
+
+    stored = matrices(geometry())
+    blocks = module.row_blocks
+    monkeypatch.setattr(module, "row_blocks", lambda n, *_, **__: blocks(n, 1, x, 70 * 8))
+    dg = geometry()
+    for a, b in zip(matrices(dg), stored):
+        np.testing.assert_allclose(a, b, atol=1e-12)
+    assert "gamma_functions" not in vars(dg.cache)
+
+
+@pytest.mark.parametrize("k", [0, 1, 2])
+def test_integrals_add_up_over_shards_of_the_points(k):
+    x = np.random.default_rng(9).normal(size=(300, 3))
+    shard = np.arange(300) % 3
+    options = dict(knn_kernel=12, function_basis=x)
+
+    def weak(measure):
+        dg = DiffusionGeometry.from_point_cloud(x, measure=measure, **options)
+        return dg.up_laplacian(k).weak, dg.form_space(k).gram
+
+    whole = weak("uniform")
+    parts = [weak((shard == s) / 300) for s in range(3)]
+    for total, *pieces in zip(whole, *parts):
+        np.testing.assert_allclose(sum(pieces), total, atol=1e-12)

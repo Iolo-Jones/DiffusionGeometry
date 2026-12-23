@@ -29,12 +29,11 @@ class Tensor02SymSpace(BaseTensorSpace):
     def component_dim(self) -> int:
         return self.dg.dim * (self.dg.dim + 1) // 2
 
-    @property
-    def cdc_components(self) -> "np.ndarray":
+    def components(self, fields) -> "np.ndarray":
         """
         Pointwise metric components for symmetric (0,2)-tensors.
         """
-        return gamma_02_sym(self.dg.cache.gamma_coords)
+        return gamma_02_sym(fields.gamma_coords)
 
     def wrap(self, coeffs: "np.ndarray") -> "Tensor02Sym":
         from .tensor02sym import Tensor02Sym

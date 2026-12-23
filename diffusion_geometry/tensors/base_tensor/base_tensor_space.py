@@ -72,25 +72,32 @@ class BaseTensorSpace:
         """Differential degree for forms (``None`` otherwise)."""
         return None
 
-    @property
-    def cdc_components(self) -> np.ndarray:
+    def components(self, fields) -> np.ndarray:
         """
         Pointwise carré du champ components Γ(x) for this space, from which we
         can compute the metric tensor g and the Gram matrix.
 
+        Parameters
+        ----------
+        fields : DiffusionGeometryCache
+            Carré du champ fields of the coordinates, at some or all points.
+
         Returns
         -------
-        (n, C, C) array
+        (rows, C, C) array
             The pointwise metric tensor mapping coefficients to pointwise inner products.
         """
-        raise NotImplementedError(
-            f"{self.__class__.__name__} must define 'cdc_components'."
-        )
+        raise NotImplementedError(f"{self.__class__.__name__} must define 'components'.")
+
+    @property
+    def cdc_components(self) -> np.ndarray:
+        """The components at all points. Shape: [n, C, C]"""
+        return self.components(self.dg.cache)
 
     @property
     def component_dim(self) -> int:
-        """Number of pointwise components represented per spatial sample."""
-        return self.cdc_components.shape[1]
+        """Number of pointwise components C represented per spatial sample."""
+        raise NotImplementedError(f"{self.__class__.__name__} must define 'component_dim'.")
 
     @property
     def dim(self) -> int:
@@ -160,8 +167,13 @@ class BaseTensorSpace:
         (n1*C, n1*C) array
             Gram matrix.
         """
-        u_coeffs = self.dg.function_basis[:, : self.dg.n_coefficients]
-        return gram(u_coeffs, self.cdc_components, self.dg.triple.measure)
+        n1 = self.dg.n_coefficients
+        return self.dg._integrate(
+            lambda fields: gram(
+                fields.function_basis[:, :n1], self.components(fields), fields.measure
+            ),
+            components=self.component_dim,
+        )
 
     @cached_property
     def _is_orthonormal(self) -> bool:

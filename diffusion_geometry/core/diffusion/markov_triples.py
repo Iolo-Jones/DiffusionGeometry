@@ -34,7 +34,8 @@ class MarkovTriple:
                 weights / stationary measure values.
             carre_du_champ: Callable implementing Γ(f, h) for arrays f
                 and h with leading point axis n. Pairs every component of f
-                with each component of h.
+                with each component of h. An optional argument rows restricts
+                the output to those points, for integrals over many points.
             regularise: Optional callable that maps an input array to a
                 regularised array of the same shape.
         """
@@ -44,18 +45,19 @@ class MarkovTriple:
         self._regularise = regularise
         self.n, self.n_function_basis = function_basis.shape
 
-    def cdc(self, f: np.ndarray, h: np.ndarray) -> np.ndarray:
+    def cdc(self, f: np.ndarray, h: np.ndarray, rows=None) -> np.ndarray:
         """
         Evaluate the carré du champ Γ(f, h).
 
         Args:
             f: Array with leading shape (n, ...).
             h: Array with leading shape (n, ...).
+            rows: Indices of the points at which to evaluate Γ, by default all.
 
         Returns:
-            For shapes (n, *F) and (n, *H), the result has shape (n, *F, *H).
+            For shapes (n, *F) and (n, *H), the result has shape (rows, *F, *H).
         """
-        return self._cdc(f, h)
+        return self._cdc(f, h) if rows is None else self._cdc(f, h, rows=rows)
 
     def regularise(self, x: np.ndarray) -> np.ndarray:
         """

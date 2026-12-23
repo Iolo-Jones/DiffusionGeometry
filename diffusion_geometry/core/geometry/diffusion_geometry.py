@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import cached_property, partial
+from math import comb
 from typing import Optional, Union
 
 import numpy as np
@@ -8,6 +9,7 @@ from opt_einsum import contract
 
 from diffusion_geometry import operators, tensors
 from diffusion_geometry._array import (
+    arange,
     asarray,
     eye,
     index_sum,
@@ -15,6 +17,7 @@ from diffusion_geometry._array import (
     integrate,
     is_torch,
     namespace,
+    row_blocks,
     sqrt_nonnegative,
 )
 from diffusion_geometry.core import (
@@ -87,6 +90,9 @@ class DiffusionGeometry:
         from diffusion_geometry.core import DiffusionGeometryCache
 
         self.cache = DiffusionGeometryCache(self.triple)
+
+        # A supplied measure can vanish on some points, which integrals then skip.
+        self._supplied_measure = not isinstance(kwargs.get("measure"), (str, type(None)))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, DiffusionGeometry):
@@ -560,6 +566,38 @@ class DiffusionGeometry:
         return tensors.Tensor02SymSpace(self)
 
     # -------------------------------------------------------------------------
+    # Integrals over the points
+    # -------------------------------------------------------------------------
+
+    @cached_property
+    def _support(self):
+        """Indices of the points with positive mass, or None if that is all of them."""
+        if not self._supplied_measure or (self.measure > 0).all():
+            return None
+        return namespace(self.measure).argwhere(self.measure > 0)[:, 0]
+
+    @cached_property
+    def _support_fields(self):
+        """The pointwise fields that contribute to integrals."""
+        return self.cache if self._support is None else self.cache.at(self._support)
+
+    def _integrate(self, weak, components):
+        """
+        The integral over all points of weak(fields), a matrix of products of fields.
+
+        Integrals only need the fields of one block of points at a time. If these
+        take more than 1 GiB, we compute them block by block, add up the matrices
+        and forget the fields. Otherwise we keep them for the next operator.
+        The fields pair up functions φ_i, or this number of tensor components.
+        """
+        rows = arange(self.n, like=self.measure) if self._support is None else self._support
+        width = max(self.n_function_basis, components) ** 2
+        blocks = row_blocks(len(rows), width, self.measure, limit=1024**3)
+        if len(blocks) == 1:
+            return weak(self._support_fields)
+        return sum(weak(self.cache.at(rows[block])) for block in blocks)
+
+    # -------------------------------------------------------------------------
     # Riemannian metric and global inner product
     # -------------------------------------------------------------------------
 
@@ -662,13 +700,16 @@ class DiffusionGeometry:
         ∇ : A ↦ 𝔛(M)
         f ↦ ∇f
         """
-        weak_matrix = operators.derivative_weak(
-            self.triple.function_basis,
-            self.cache.gamma_mixed,
-            None,
-            self.triple.measure,
-            0,
-            self.n_coefficients,
+        weak_matrix = self._integrate(
+            lambda fields: operators.derivative_weak(
+                fields.function_basis,
+                fields.gamma_mixed,
+                None,
+                fields.measure,
+                0,
+                self.n_coefficients,
+            ),
+            components=self.dim,
         )
         return operators.LinearOperator(
             domain=self.function_space,
@@ -692,14 +733,16 @@ class DiffusionGeometry:
                 codomain=self.form_space(k + 1),
                 weak_matrix=self.grad.weak,
             )
-        compound_matrices = self.cache.gamma_coords_compound(k)
-        weak_matrix = operators.derivative_weak(
-            self.triple.function_basis,
-            self.cache.gamma_mixed,
-            compound_matrices,
-            self.triple.measure,
-            k,
-            self.n_coefficients,
+        weak_matrix = self._integrate(
+            lambda fields: operators.derivative_weak(
+                fields.function_basis,
+                fields.gamma_mixed,
+                fields.gamma_coords_compound(k),
+                fields.measure,
+                k,
+                self.n_coefficients,
+            ),
+            components=comb(self.dim, k),
         )
         return operators.LinearOperator(
             domain=self.form_space(k),
@@ -748,25 +791,26 @@ class DiffusionGeometry:
             if self.triple.energy is None:
                 weak_matrix = integrate("p,pij->ij", self.measure, self.cache.gamma_functions)
             else:
-                weak_matrix = self.triple.energy(self.function_basis, self.measure)
+                weak_matrix = self.triple.energy(
+                    self.function_basis, self.measure, rows=self._support
+                )
             return operators.LinearOperator(
                 domain=space,
                 codomain=space,
                 weak_matrix=weak_matrix,
             )
-        compound_matrices = self.cache.gamma_coords_compound(k)
-        compound_matrices_km1 = None
-        if k > 1:
-            compound_matrices_km1 = self.cache.gamma_coords_compound(k - 1)
-        weak_matrix = operators.up_delta_weak(
-            self.cache.gamma_coefficients(self.n_coefficients),
-            self.cache.gamma_mixed,
-            self.cache.gamma_coords,
-            compound_matrices,
-            compound_matrices_km1,
-            self.triple.measure,
-            k,
-            self.n_coefficients,
+        weak_matrix = self._integrate(
+            lambda fields: operators.up_delta_weak(
+                fields.gamma_coefficients(self.n_coefficients),
+                fields.gamma_mixed,
+                fields.gamma_coords,
+                fields.gamma_coords_compound(k),
+                fields.gamma_coords_compound(k - 1) if k > 1 else None,
+                fields.measure,
+                k,
+                self.n_coefficients,
+            ),
+            components=max(comb(self.dim, k), comb(self.dim, k - 1)),
         )
         return operators.LinearOperator(
             domain=space,
