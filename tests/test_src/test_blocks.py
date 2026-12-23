@@ -93,3 +93,15 @@ def test_integer_basis_equals_float_basis():
         for u in (basis, basis.astype(float))
     ]
     np.testing.assert_allclose(*weak)
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1e3])
+def test_automatic_bandwidth_has_no_units(scale):
+    x = np.random.default_rng(7).normal(size=(400, 2))
+    basis = np.column_stack((np.ones(400), x))
+    values, scaled = [
+        DiffusionGeometry.from_point_cloud(c * x, function_basis=basis)
+        .laplacian(0).spectrum(eigvals_only=True)
+        for c in (1, scale)
+    ]
+    np.testing.assert_allclose(scaled * scale**2, values, atol=1e-9)

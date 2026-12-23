@@ -244,7 +244,9 @@ def markov_chain(
 
     # Define and tune the bandwidths bw with density_estimate_A.
     bandwidths_B = density_estimate_A**bandwidth_variability  # [n]
-    bandwidths_B = bandwidths_B / xp.quantile(bandwidths_B, .5)
+    # Give them the length scale of the data, so that ε has no units and its grid
+    # suits any density of points.
+    bandwidths_B = bandwidths_B * (xp.quantile(bandwidths_A, .5) / xp.quantile(bandwidths_B, .5))
     kernel_entries_B = nbr_distances**2 / (
         bandwidths_B[nbr_indices] * bandwidths_B[:, None]
     )  # [n, knn_kernel]
