@@ -67,17 +67,6 @@ def test_nearest_neighbours_in_low_and_high_dimension(dim):
         knn_graph(x[:9], 10)
 
 
-@pytest.mark.parametrize("spread", [0.05, 1e-6])
-def test_eigenbasis_finds_every_component(spread):
-    # Far apart clusters, each with a mode of zero energy.
-    rng = np.random.default_rng(4)
-    x = np.repeat(np.arange(20.0), 100)[:, None] + spread * rng.normal(size=(2000, 2))
-    dg = DiffusionGeometry.from_point_cloud(x, knn_kernel=12, n_function_basis=30)
-    centres = np.repeat(np.eye(20), 100, axis=0)
-    projection = dg.function_basis @ np.linalg.lstsq(dg.function_basis, centres, rcond=None)[0]
-    np.testing.assert_allclose(projection, centres, atol=1e-6)
-
-
 def test_neighbours_do_not_depend_on_the_origin():
     x = np.random.default_rng(5).normal(size=(500, 20))
     near, far = knn_graph(x, 10), knn_graph(x + 1e6, 10)
@@ -161,19 +150,3 @@ def test_integrate_with_a_large_output():
     np.testing.assert_allclose(
         integrate("pia,pjb->iajb", y, y), contract("pia,pjb->iajb", y, y), atol=1e-10
     )
-
-
-def test_principal_coordinates_of_a_plane():
-    # Tilt a plane into eight dimensions. Two coordinates describe it completely.
-    rng = np.random.default_rng(11)
-    plane = rng.normal(size=(300, 2)) * [2, 1]
-    tilt = np.linalg.qr(rng.normal(size=(8, 2)))[0]
-    options = dict(knn_kernel=12, function_basis=plane)
-    flat = DiffusionGeometry.from_point_cloud(plane, **options)
-    tilted = DiffusionGeometry.from_point_cloud(plane @ tilt.T, n_coordinates=2, **options)
-    for k in range(3):
-        np.testing.assert_allclose(
-            tilted.laplacian(k).spectrum(eigvals_only=True),
-            flat.laplacian(k).spectrum(eigvals_only=True),
-            atol=1e-8,
-        )

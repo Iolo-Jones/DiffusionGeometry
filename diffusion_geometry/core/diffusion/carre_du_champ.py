@@ -89,17 +89,14 @@ def _increments(values, weights, nbrs, rows, use_mean_centres):
     return neighbours - centres
 
 
-def integrated_energy(
-    basis, measure, kernel, neighbours, bandwidths, use_mean_centres, rows=None
-):
+def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_centres):
     """
     Weak function Laplacian ∫ Γ(φ_a, φ_b) dμ, without the per-point [n, m, m] array.
 
     Stack the increments φ(j) − c_i(φ) of every step i → j as the rows of a
     matrix D, with weights w = μ_i P_ij / (2ρ_i). Then the energy is Dᵀ diag(w) D.
     The kernel is either [n, k] with neighbours [n, k], or [num_edges] with
-    an edge_index [2, num_edges]. For the former, rows restricts the integral
-    to some of the points.
+    an edge_index [2, num_edges].
     """
     mass = measure / 2 if bandwidths is None else measure / (2 * bandwidths)
     if kernel.ndim == 1:
@@ -108,21 +105,19 @@ def integrated_energy(
         if use_mean_centres:
             centres = index_sum(kernel[:, None] * basis[j], i, len(basis))
 
-    def energy(block):
+    def energy(rows):
         if kernel.ndim == 2:
-            p = block if rows is None else rows[block]
-            differences = _increments(basis, kernel[p], neighbours[p], p, use_mean_centres)
+            differences = _increments(basis, kernel[rows], neighbours[rows], rows, use_mean_centres)
             differences = differences.reshape(-1, basis.shape[1])
-            weights = (mass[p, None] * kernel[p]).reshape(-1)
+            weights = (mass[rows, None] * kernel[rows]).reshape(-1)
         else:
-            differences = basis[j[block]] - centres[i[block]]
-            weights = mass[i[block]] * kernel[block]
+            differences = basis[j[rows]] - centres[i[rows]]
+            weights = mass[i[rows]] * kernel[rows]
         return differences.T @ (weights[:, None] * differences)
 
     # Each block of points or edges contributes one [m, m] matrix.
     width = basis.shape[1] * (kernel.shape[1] if kernel.ndim == 2 else 1)
-    size = len(kernel) if rows is None or kernel.ndim == 1 else len(rows)
-    total = sum(map_blocks(energy, size, width, basis))
+    total = sum(map_blocks(energy, len(kernel), width, basis))
     return (total + total.T) / 2
 
 

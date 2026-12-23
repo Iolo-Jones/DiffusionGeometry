@@ -1,7 +1,6 @@
 import numpy as np
-from scipy.sparse import csr_matrix, diags, issparse
-from scipy.sparse.csgraph import connected_components
-from scipy.sparse.linalg import LinearOperator, eigsh
+from scipy.sparse import diags, issparse
+from scipy.sparse.linalg import eigsh
 from scipy.spatial import KDTree
 from sklearn.neighbors import NearestNeighbors
 
@@ -357,32 +356,14 @@ def compute_eigenfunction_basis(
     # Low energy means eigenvalue λ near 1, so take the largest algebraic
     # eigenvalues (not the largest |λ|, which can be near -1) and reverse
     # them into increasing energy 1 - λ.
-    # Iterating only pays when a small share of the modes is wanted.
-    if 10 * n0_eff <= n:
+    if n0_eff < n:
         # Converge fully from a fixed start, so the same data gives the same
         # basis. A random start with a loose tolerance moved low Hodge
         # eigenvalues by tens of percent between runs.
         start = np.random.default_rng(0).standard_normal(n)
-        # The solver can miss copies of a repeated eigenvalue. Each component of
-        # the graph has a mode with λ = 1, so write these down and move them to -1.
-        # Links below rounding error do not connect anything.
-        links = K_sym > np.finfo(K_sym.dtype).eps
-        count, component = connected_components(links, directed=False)
-        masses = np.bincount(component, row_sums)
-        # Each row has one entry, so a sparse matrix holds the modes in O(n) memory.
-        known = csr_matrix(
-            (np.sqrt(row_sums / masses[component]), (np.arange(n), component)), (n, count)
-        )
-        others = LinearOperator(
-            (n, n), lambda x: K_sym @ x - 2 * known @ (known.T @ x), dtype=K_sym.dtype
-        )
-        vectors = known[:, :n0_eff].toarray()[:, ::-1]
-        if count < n0_eff:
-            _, rest = eigsh(others, n0_eff - count, which="LA", v0=start)
-            vectors = np.hstack((rest, vectors))
+        _, vectors = eigsh(K_sym, n0_eff, which="LA", v0=start)
     else:
         _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
-        vectors = vectors[:, -n0_eff:]
 
     # Normalise so the basis is orthonormal for the probability measure
     # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph.

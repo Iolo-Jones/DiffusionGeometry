@@ -30,7 +30,7 @@ from diffusion_geometry.core import (
     integrated_energy,
     regularise_diffusion,
 )
-from diffusion_geometry.core.diffusion.regularise import bandlimit_projection, principal_components
+from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
 from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
@@ -90,9 +90,6 @@ class DiffusionGeometry:
         from diffusion_geometry.core import DiffusionGeometryCache
 
         self.cache = DiffusionGeometryCache(self.triple)
-
-        # A supplied measure can vanish on some points, which integrals then skip.
-        self._supplied_measure = not isinstance(kwargs.get("measure"), (str, type(None)))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, DiffusionGeometry):
@@ -159,8 +156,6 @@ class DiffusionGeometry:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - n_function_basis (int, default=50): Number of coefficient functions to compute.
             - n_coefficients (int, optional): Number of coefficients for tensor expansions.
-            - n_coordinates (int, optional): Express tensors in this many principal components
-              of the immersion coordinates. Neighbours still use every dimension.
             - regularisation_method (str, default="diffusion"): Method for regularisation
               ('diffusion', 'bandlimit', or 'none').
             - rcond (float, default=1e-5): Cutoff for spectral operations.
@@ -215,8 +210,6 @@ class DiffusionGeometry:
         immersion_coords = constructor.resolve_immersion(
             immersion_regularise, data_matrix, immersion_coords
         )
-        if kwargs.get("n_coordinates") is not None:
-            immersion_coords = principal_components(immersion_coords, kwargs["n_coordinates"])
 
         # Define carré du champ
         cdc = partial(
@@ -269,8 +262,6 @@ class DiffusionGeometry:
             - immersion_coords (np.ndarray, optional): Coordinates of the data points.
             - n_function_basis (int, default=50): Number of coefficient functions.
             - n_coefficients (int, optional): Number of coefficients.
-            - n_coordinates (int, optional): Express tensors in this many principal components
-              of the immersion coordinates. Neighbours still use every dimension.
             - regularisation_method (str, default='diffusion'): Regularisation method.
             - c (float, default=0.0): Parameter for Markov chain construction.
             - bandwidth_variability (float, default=-0.5): Parameter for bandwidth variability.
@@ -575,18 +566,6 @@ class DiffusionGeometry:
     # Integrals over the points
     # -------------------------------------------------------------------------
 
-    @cached_property
-    def _support(self):
-        """Indices of the points with positive mass, or None if that is all of them."""
-        if not self._supplied_measure or (self.measure > 0).all():
-            return None
-        return namespace(self.measure).argwhere(self.measure > 0)[:, 0]
-
-    @cached_property
-    def _support_fields(self):
-        """The pointwise fields that contribute to integrals."""
-        return self.cache if self._support is None else self.cache.at(self._support)
-
     def _integrate(self, weak, components):
         """
         The integral over all points of weak(fields), a matrix of products of fields.
@@ -596,12 +575,12 @@ class DiffusionGeometry:
         and forget the fields. Otherwise we keep them for the next operator.
         The fields pair up functions φ_i, or this number of tensor components.
         """
-        rows = arange(self.n, like=self.measure) if self._support is None else self._support
         width = max(self.n_function_basis, components) ** 2
-        blocks = row_blocks(len(rows), width, self.measure, limit=1024**3)
+        blocks = row_blocks(self.n, width, self.measure, limit=1024**3)
         if len(blocks) == 1:
-            return weak(self._support_fields)
-        return sum(weak(self.cache.at(rows[block])) for block in blocks)
+            return weak(self.cache)
+        points = arange(self.n, like=self.measure)
+        return sum(weak(self.cache.at(points[block])) for block in blocks)
 
     # -------------------------------------------------------------------------
     # Riemannian metric and global inner product
@@ -797,9 +776,7 @@ class DiffusionGeometry:
             if self.triple.energy is None:
                 weak_matrix = integrate("p,pij->ij", self.measure, self.cache.gamma_functions)
             else:
-                weak_matrix = self.triple.energy(
-                    self.function_basis, self.measure, rows=self._support
-                )
+                weak_matrix = self.triple.energy(self.function_basis, self.measure)
             return operators.LinearOperator(
                 domain=space,
                 codomain=space,
