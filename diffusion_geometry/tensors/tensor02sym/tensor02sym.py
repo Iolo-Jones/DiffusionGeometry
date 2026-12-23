@@ -43,9 +43,7 @@ class Tensor02Sym(Tensor):
     @cached_property
     def full_tensor(self) -> "Tensor02":
         """Full (0,2)-tensor view of this symmetric tensor, cached."""
-        coeffs_full = expand_symmetric_tensor_coeffs(
-            self.coeffs, self.dg.n_coefficients, self.dg.dim
-        )
+        coeffs_full = expand_symmetric_tensor_coeffs(self.coeffs, self.dg.dim)
         return self.dg.tensor02_space.wrap(coeffs_full)
 
     # -------------------------------------------------------------------------

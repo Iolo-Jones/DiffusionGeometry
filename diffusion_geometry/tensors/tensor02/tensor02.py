@@ -174,9 +174,7 @@ class Tensor02(Tensor):
 
     def symmetrise(self) -> "Tensor02Sym":
         """Return the symmetric part of this (0,2)-tensor."""
-        coeffs_sym = symmetrise_tensor_coeffs(
-            self.coeffs, self.dg.n_coefficients, self.dg.dim
-        )
+        coeffs_sym = symmetrise_tensor_coeffs(self.coeffs, self.dg.dim)
         return self.dg.tensor02sym_space.wrap(coeffs_sym)
 
     # -------------------------------------------------------------------------
