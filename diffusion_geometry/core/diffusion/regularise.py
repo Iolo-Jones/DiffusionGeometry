@@ -1,6 +1,6 @@
 import numpy as np
 
-from diffusion_geometry._array import map_rows, namespace
+from diffusion_geometry._array import eigh, is_torch, map_rows, namespace
 
 
 def regularise_diffusion(
@@ -82,3 +82,11 @@ def regularise_bandlimit(
         Shape: [n, ...]
     """
     return bandlimit_projection(u, measure)(x)
+
+
+def principal_components(x: np.ndarray, r: int) -> np.ndarray:
+    """The r orthogonal projections of the points x [n, d] with the largest variance. [n, r]"""
+    fixed = x.detach() if is_torch(x) else x  # directions have no stable gradient
+    centred = fixed - fixed.mean(0)
+    _, directions = eigh(centred.T @ centred)
+    return x @ directions[:, -r:]

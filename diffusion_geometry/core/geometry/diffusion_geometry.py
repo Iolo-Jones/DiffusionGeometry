@@ -30,7 +30,7 @@ from diffusion_geometry.core import (
     integrated_energy,
     regularise_diffusion,
 )
-from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
+from diffusion_geometry.core.diffusion.regularise import bandlimit_projection, principal_components
 from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
@@ -159,6 +159,8 @@ class DiffusionGeometry:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - n_function_basis (int, default=50): Number of coefficient functions to compute.
             - n_coefficients (int, optional): Number of coefficients for tensor expansions.
+            - n_coordinates (int, optional): Express tensors in this many principal components
+              of the immersion coordinates. Neighbours still use every dimension.
             - regularisation_method (str, default="diffusion"): Method for regularisation
               ('diffusion', 'bandlimit', or 'none').
             - rcond (float, default=1e-5): Cutoff for spectral operations.
@@ -213,6 +215,8 @@ class DiffusionGeometry:
         immersion_coords = constructor.resolve_immersion(
             immersion_regularise, data_matrix, immersion_coords
         )
+        if kwargs.get("n_coordinates") is not None:
+            immersion_coords = principal_components(immersion_coords, kwargs["n_coordinates"])
 
         # Define carré du champ
         cdc = partial(
@@ -265,6 +269,8 @@ class DiffusionGeometry:
             - immersion_coords (np.ndarray, optional): Coordinates of the data points.
             - n_function_basis (int, default=50): Number of coefficient functions.
             - n_coefficients (int, optional): Number of coefficients.
+            - n_coordinates (int, optional): Express tensors in this many principal components
+              of the immersion coordinates. Neighbours still use every dimension.
             - regularisation_method (str, default='diffusion'): Regularisation method.
             - c (float, default=0.0): Parameter for Markov chain construction.
             - bandwidth_variability (float, default=-0.5): Parameter for bandwidth variability.

@@ -119,16 +119,15 @@ def index_sum(values, index, n):
     return out
 
 
-def row_blocks(n, width, like, limit=None):
+def row_blocks(n, width, like, limit=0):
     """
     Slices covering n rows, each needing temporaries of width entries.
 
     By default the largest temporary in a block fits a CPU core's cache (2 MiB),
-    or keeps a GPU busy without filling its memory (64 MiB). Results do not
-    depend on the split, except for rounding.
+    or keeps a GPU busy without filling its memory (64 MiB). A larger limit in
+    bytes gives larger blocks. Results do not depend on the split, except for rounding.
     """
-    if limit is None:
-        limit = (64 if is_torch(like) and like.is_cuda else 2) * 1024**2
+    limit = max(limit, (64 if is_torch(like) and like.is_cuda else 2) * 1024**2)
     size = max(1, limit // max(1, width * itemsize(like)))
     return [slice(start, min(start + size, n)) for start in range(0, n, size)]
 
@@ -200,10 +199,20 @@ def integrate(equation, *factors):
     widths = [math.prod(factor.shape[1:]) for factor in factors]
     # Contractions leave the widest factor until last, in a matrix product.
     width = math.prod(widths) // max(1, *widths)
-    return sum(map_blocks(
-        lambda rows: contract(equation, *(factor[rows] for factor in factors)),
-        len(factors[0]), width, factors[0],
-    ))
+    n, like = len(factors[0]), factors[0]
+
+    def integral(rows):
+        return contract(equation, *(factor[rows] for factor in factors))
+
+    terms, output = equation.split("->")
+    sizes = {i: size for term, factor in zip(terms.split(","), factors)
+             for i, size in zip(term, factor.shape)}
+    output_bytes = math.prod(sizes[i] for i in output) * itemsize(like)
+    if output_bytes > 2 * 1024**2:
+        # Every block returns a whole output. When that is large, use fewer blocks
+        # one at a time, and leave the threads to BLAS.
+        return sum(map(integral, row_blocks(n, width, like, limit=output_bytes)))
+    return sum(map_blocks(integral, n, width, like))
 
 
 def itemsize(x):

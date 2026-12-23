@@ -129,8 +129,8 @@ def test_streamed_operators_equal_stored_ones(monkeypatch, backend, graph):
         return [dg.laplacian(k).weak for k in range(4)] + [space.gram for space in spaces]
 
     stored = matrices(geometry())
-    blocks = module.row_blocks
-    monkeypatch.setattr(module, "row_blocks", lambda n, *_, **__: blocks(n, 1, x, 70 * 8))
+    blocks = [slice(0, 70), slice(70, 140), slice(140, 200)]
+    monkeypatch.setattr(module, "row_blocks", lambda *args, **options: blocks)
     dg = geometry()
     for a, b in zip(matrices(dg), stored):
         np.testing.assert_allclose(a, b, atol=1e-12)
@@ -151,3 +151,29 @@ def test_integrals_add_up_over_shards_of_the_points(k):
     parts = [weak((shard == s) / 300) for s in range(3)]
     for total, *pieces in zip(whole, *parts):
         np.testing.assert_allclose(sum(pieces), total, atol=1e-12)
+
+
+def test_integrate_with_a_large_output():
+    # The output of 90,000 entries outgrows a block, so fewer blocks are used.
+    x = np.random.default_rng(10).normal(size=(500, 300))
+    np.testing.assert_allclose(integrate("pi,pj->ij", x, x), x.T @ x)
+    y = x.reshape(500, 20, 15)
+    np.testing.assert_allclose(
+        integrate("pia,pjb->iajb", y, y), contract("pia,pjb->iajb", y, y), atol=1e-10
+    )
+
+
+def test_principal_coordinates_of_a_plane():
+    # Tilt a plane into eight dimensions. Two coordinates describe it completely.
+    rng = np.random.default_rng(11)
+    plane = rng.normal(size=(300, 2)) * [2, 1]
+    tilt = np.linalg.qr(rng.normal(size=(8, 2)))[0]
+    options = dict(knn_kernel=12, function_basis=plane)
+    flat = DiffusionGeometry.from_point_cloud(plane, **options)
+    tilted = DiffusionGeometry.from_point_cloud(plane @ tilt.T, n_coordinates=2, **options)
+    for k in range(3):
+        np.testing.assert_allclose(
+            tilted.laplacian(k).spectrum(eigvals_only=True),
+            flat.laplacian(k).spectrum(eigvals_only=True),
+            atol=1e-8,
+        )
