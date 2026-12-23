@@ -129,7 +129,8 @@ def _keops_search(x, k):
         from pykeops.torch import LazyTensor
 
         squares = ((LazyTensor(x[:, None]) - LazyTensor(x[None])) ** 2).sum(-1)
-        nbrs = squares.argKmin(k, dim=1).reshape(len(x), k)
+        # If KeOps chose the backend, it would crash Python on machines where it finds no CUDA.
+        nbrs = squares.argKmin(k, dim=1, backend="GPU").reshape(len(x), k)
     except Exception as error:
         # Without a CUDA compiler, KeOps raises errors of several types.
         warn(f"KeOps does not work here, so the neighbour search is slower: {error!r}")
