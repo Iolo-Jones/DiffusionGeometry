@@ -55,30 +55,3 @@ def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
         return (u @ (dual @ x_flat)).reshape(x.shape)
 
     return project
-
-
-def regularise_bandlimit(
-    x: np.ndarray, u: np.ndarray, measure: np.ndarray
-) -> np.ndarray:
-    """
-    Regularise x by projecting onto the span of the coefficient functions.
-
-    Parameters
-    ----------
-    x : array
-        Input signal.
-        Shape: [n, ...]
-    u : array
-        Coefficient functions φ_i.
-        Shape: [n, n0]
-    measure : array
-        Measure μ.
-        Shape: [n]
-
-    Returns
-    -------
-    x_reg : array
-        Bandlimited signal.
-        Shape: [n, ...]
-    """
-    return bandlimit_projection(u, measure)(x)

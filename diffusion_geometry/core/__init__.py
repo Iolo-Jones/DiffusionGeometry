@@ -13,9 +13,7 @@ from .diffusion import (
     compute_eigenfunction_basis,
     MarkovTriple,
     ImmersedMarkovTriple,
-    regularise_bandlimit,
     regularise_diffusion,
-    SymmetricKernelConstructor
 )
 
 from .geometry import (DiffusionGeometry, DiffusionGeometryCache)
@@ -36,9 +34,7 @@ __all__ = [
     "compute_eigenfunction_basis",
     "MarkovTriple",
     "ImmersedMarkovTriple",
-    "regularise_bandlimit",
     "regularise_diffusion",
-    "SymmetricKernelConstructor",
     "DiffusionGeometry",
     "DiffusionGeometryCache"
 ]

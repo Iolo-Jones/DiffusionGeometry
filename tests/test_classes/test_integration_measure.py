@@ -4,7 +4,7 @@ import pytest
 from scipy import sparse
 
 from diffusion_geometry import DiffusionGeometry
-from diffusion_geometry.core import regularise_bandlimit
+from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
 
 
 @pytest.mark.parametrize("kind", [
@@ -60,17 +60,17 @@ def test_invalid_measure(measure):
 def test_bandlimit_is_weighted_projection_even_with_redundant_trials(scale):
     w = scale * np.array([1., 2., 4.])
     u = np.array([[1., 0., 0.], [1., 1., 2.], [1., 2., 4.]])
-    projection = regularise_bandlimit(np.eye(3), u, w)
+    project = bandlimit_projection(u, w)
+    projection = project(np.eye(3))
     np.testing.assert_allclose(projection @ projection, projection, atol=1e-12)
     np.testing.assert_allclose(projection @ u, u, atol=1e-12)
     np.testing.assert_allclose(w[:, None] * projection, projection.T * w)
     np.testing.assert_allclose(projection @ np.ones(3), 1)
     data = np.arange(12.).reshape(3, 2, 2)
-    result = regularise_bandlimit(data, u, w)
-    np.testing.assert_allclose(result.reshape(3, 4), projection @ data.reshape(3, 4), atol=1e-12)
+    np.testing.assert_allclose(project(data).reshape(3, 4), projection @ data.reshape(3, 4), atol=1e-12)
 
 
-def test_constructor_bandlimit_and_prefix_use_selected_weights():
+def test_constructor_bandlimit_uses_selected_weights():
     x = np.array([[0.], [1.], [3.]])
     u = np.column_stack((np.ones(3), np.arange(3.)))
     dg = DiffusionGeometry.from_point_cloud(

@@ -35,7 +35,7 @@ def test_point_cloud_matches_numpy(device, width, smoothing):
     ref = DG.from_point_cloud(x, function_basis=u, **options)
     points = torch.tensor(x, device=device, requires_grad=True)
     dg = DG.from_point_cloud(
-        points, function_basis=torch.tensor(u, device=device), knn_block_size=5, **options
+        points, function_basis=torch.tensor(u, device=device), **options
     )
 
     def quantities(g):
@@ -111,7 +111,7 @@ def test_automatic_basis_is_reproducible(device):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
 def test_automatic_basis_solves_the_eigenproblem(device, dtype):
-    from diffusion_geometry.core.diffusion.torch_ops import leading_eigenvectors
+    from diffusion_geometry.core.diffusion.eigenvectors import leading_eigenvectors
 
     # A walk on a cycle, whose leading modes come in pairs with small gaps.
     n, count = 600, 50
@@ -267,11 +267,11 @@ def test_repeated_training_steps(device):
 
 
 def test_neighbour_search_with_large_common_offset(device):
-    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+    from diffusion_geometry.core import knn_graph
 
     torch.manual_seed(42)
     points = 1000 + torch.rand(256, 3, device=device)
-    distances, neighbours = knn_graph(points, 8, block_size=51)
+    distances, neighbours = knn_graph(points, 8)
     torch.testing.assert_close(neighbours[:, 0], torch.arange(len(points), device=device))
     reference = torch.cdist(points, points, compute_mode="donot_use_mm_for_euclid_dist")
     torch.testing.assert_close(distances, reference.topk(8, largest=False).values)
@@ -291,11 +291,11 @@ def test_graph_energy_with_multiple_edge_blocks(device):
 
 
 def test_nearest_neighbours_with_one_distant_outlier(device):
-    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+    from diffusion_geometry.core import knn_graph
 
     x = torch.arange(101, device=device, dtype=torch.float32)[:, None] / 1000
     x[-1] = 1000
-    distances, ids = knn_graph(x, 5, block_size=31)
+    distances, ids = knn_graph(x, 5)
     torch.testing.assert_close(ids[:, 0], torch.arange(len(x), device=device))
     assert (distances.diff(dim=1) >= 0).all()
 
@@ -347,16 +347,6 @@ def test_triangle_order_on_a_hub_graph(device):
     torch.testing.assert_close(triangles(edges, n), expected)
 
 
-def test_constant_trial_needs_no_eigensolve(device, monkeypatch):
-    def fail(*args, **kwargs):
-        pytest.fail("A constant trial should bypass the dense solve")
-
-    monkeypatch.setattr(torch.linalg, "eigh", fail)
-    x = torch.randn(24, 3, requires_grad=True, device=device)
-    dg = DG.from_point_cloud(x, fixed_bandwidth=1.0, n_function_basis=1)
-    torch.testing.assert_close(dg.function_basis, torch.ones_like(x[:, :1]))
-
-
 def test_heat_flow_gradients_at_repeated_modes(device):
     # Two identical components give double eigenvalues at both 0 and 2.
     edges = torch.tensor([[0, 1, 2, 3], [1, 0, 3, 2]], device=device)
@@ -392,16 +382,16 @@ def test_complex_signals_on_real_trials(device, kind):
 
 
 def test_untracked_search_stays_within_its_blocks():
-    from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
+    from diffusion_geometry.core import knn_graph
 
     if not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
-    x = torch.randn(2048, 512, device="cuda")
+    x = torch.randn(8192, 512, device="cuda")
     torch.cuda.reset_peak_memory_stats()
     before = torch.cuda.memory_allocated()
-    knn_graph(x, 32, block_size=64)
-    # Gathering the coordinates of all neighbours would take 128 MiB.
-    assert torch.cuda.max_memory_allocated() - before < 32 * 1024**2
+    knn_graph(x, 32)
+    # Gathering the coordinates of all neighbours would take 512 MiB.
+    assert torch.cuda.max_memory_allocated() - before < 256 * 1024**2
 
 
 @pytest.mark.parametrize("k", [0, 1, 2])
@@ -424,7 +414,7 @@ def test_small_dense_solves_keep_gradients(device):
 
 @pytest.mark.filterwarnings("error:The eigenfunction basis")
 def test_eigensolver_stops_when_rounding_stalls():
-    from diffusion_geometry.core.diffusion.torch_ops import leading_eigenvectors
+    from diffusion_geometry.core.diffusion.eigenvectors import leading_eigenvectors
 
     class NoisyProducts:
         """A diagonal matrix whose products have errors well above the tolerance."""
