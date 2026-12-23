@@ -8,7 +8,6 @@ from .carre_du_champ import (
 )
 
 from .diffusion_process import (
-    knn_graph,
     compute_local_bandwidths,
     tune_kernel,
     markov_chain,
@@ -21,15 +20,8 @@ from .markov_triples import (
     ImmersedMarkovTriple
 )
 
-from .regularise import (
-    regularise_bandlimit,
-    regularise_diffusion
-)
-
-
-from .symmetric_kernel import (
-    SymmetricKernelConstructor
-)
+from .neighbours import knn_graph
+from .regularise import regularise_diffusion
 
 __all__ = [
     "carre_du_champ_knn",
@@ -46,7 +38,5 @@ __all__ = [
     "compute_eigenfunction_basis",
     "MarkovTriple",
     "ImmersedMarkovTriple",
-    "regularise_bandlimit",
     "regularise_diffusion",
-    "SymmetricKernelConstructor"
 ]

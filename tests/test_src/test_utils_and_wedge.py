@@ -20,15 +20,14 @@ def test_get_wedge_basis_indices_content():
     assert np.array_equal(idx, expected)
 
 
-def testkp1_children_and_signs_semantics():
-    d, k = 4, 2
+# Indices above 255 no longer fit in one byte.
+@pytest.mark.parametrize("d, k", [(4, 2), (5, 1), (5, 4), (260, 1), (260, 2)])
+def test_children_omit_one_index(d, k):
     idx_k, idx_kp1, children, signs = kp1_children_and_signs(d, k)
     assert np.array_equal(signs, (-1) ** np.arange(k + 1))
-    mapping = {tuple(t): i for i, t in enumerate(map(tuple, idx_k))}
-    for Jp_idx, Jp in enumerate(idx_kp1):
-        for r in range(k + 1):
-            child = tuple([Jp[c] for c in range(k + 1) if c != r])
-            assert children[Jp_idx, r] == mapping[child]
+    for r in range(k + 1):
+        np.testing.assert_array_equal(idx_k[children[:, r]], np.delete(idx_kp1, r, axis=1))
+
 
 @pytest.mark.parametrize(
     "d, e, k", [(3, 3, 0), (3, 3, 1), (3, 3, 2), (3, 3, 3), (5, 4, 3), (6, 6, 4)]

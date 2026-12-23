@@ -2,8 +2,8 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
+from diffusion_geometry._array import contract
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
 from .linear import LinearOperator
@@ -37,17 +37,10 @@ class BilinearOperator:
         if weak_tensor is None and strong_tensor is None:
             raise ValueError("Provide at least one of weak_tensor or strong_tensor")
 
-        # Expected component shape: (codim, dim_a, dim_b)
-        self._component_shape = (
-            codomain.dim,
-            domain_a.dim,
-            domain_b.dim,
-        )
-
     def __repr__(self) -> str:
         return (
             f"BilinearOperator(domain_a={self.domain_a!r}, domain_b={self.domain_b!r}, "
-            f"codomain={self.codomain!r}, component_shape={self.component_shape})"
+            f"codomain={self.codomain!r}, shape={self.shape})"
         )
 
     # -------------------------------------------------------------------------
@@ -70,14 +63,9 @@ class BilinearOperator:
         return self._codomain
 
     @property
-    def component_shape(self) -> tuple[int, int, int]:
+    def shape(self) -> tuple[int, int, int]:
         """Shape of the operator components (codim, dim_a, dim_b)."""
-        return self._component_shape
-
-    @property
-    def shape(self) -> tuple[int, ...]:
-        """Shape of the strong tensor."""
-        return self.strong.shape
+        return self.codomain.dim, self.domain_a.dim, self.domain_b.dim
 
     @cached_property
     def weak(self) -> np.ndarray:
@@ -185,23 +173,13 @@ class BilinearOperator:
             The transposed operator with swapped input domains.
         """
 
-        if self._weak is not None:
-            weak = self._weak.swapaxes(-1, -2)
-            return BilinearOperator(
-                domain_a=self.domain_b,
-                domain_b=self.domain_a,
-                codomain=self.codomain,
-                weak_tensor=weak,
-            )
-
-        if self._strong is not None:
-            strong = self._strong.swapaxes(-1, -2)
-            return BilinearOperator(
-                domain_a=self.domain_b,
-                domain_b=self.domain_a,
-                codomain=self.codomain,
-                strong_tensor=strong,
-            )
+        weak, strong = (
+            None if tensor is None else tensor.swapaxes(-1, -2)
+            for tensor in (self._weak, self._strong)
+        )
+        return BilinearOperator(
+            self.domain_b, self.domain_a, self.codomain, weak_tensor=weak, strong_tensor=strong
+        )
 
     @property
     def T(self) -> "BilinearOperator":

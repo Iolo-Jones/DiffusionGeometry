@@ -6,8 +6,7 @@ from time import perf_counter
 import torch
 
 from diffusion_geometry import DiffusionGeometry
-from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_graph
-from diffusion_geometry.core.diffusion.torch_ops import neighbours
+from diffusion_geometry.core import carre_du_champ_graph, knn_graph
 
 
 def measure(label, function):
@@ -39,8 +38,7 @@ def main():
     torch.manual_seed(42)
     n, k, m = 4096, 16, 32
     x = torch.randn(n, 3, device=device)
-    for block in (256, 1024, n):
-        _, j = measure(f"kNN block {block}", lambda: neighbours(x, k, block))
+    _, j = measure("nearest neighbours", lambda: knn_graph(x, k))
     p = torch.full((n, k), 1 / k, device=device)
     u = torch.randn(n, m, device=device, requires_grad=True)
 

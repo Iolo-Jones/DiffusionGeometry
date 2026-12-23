@@ -1,111 +1,44 @@
 import numpy as np
 from scipy.sparse import diags, issparse
 from scipy.sparse.linalg import eigsh
-from scipy.spatial import KDTree
-from sklearn.neighbors import NearestNeighbors
 
 from diffusion_geometry._array import (
     arange,
-    blas_threads,
+    asarray,
     index_sum,
     is_torch,
     map_blocks,
     namespace,
+    ones,
     repeat,
     sparse_matrix,
 )
 
 
-def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None, backend="native"):
+def compute_local_bandwidths(nbr_distances: np.ndarray, k_bandwidth: int = 8):
     """
-    Computes k-nearest neighbor graph.
-
-    Parameters
-    ----------
-    data_matrix : array
-        Input data coordinates.
-        Shape: [n, d]
-    knn_kernel : int
-        Number of nearest neighbors for the graph.
-    block_size : int, optional
-        Query rows per block when comparing all pairs of points on the GPU.
-    backend : {"native", "keops"}
-        Use the default search for the input array or opt into PyKeOps
-        for torch tensors.
-
-    Returns
-    -------
-    nbr_distances : array
-        Distances to neighbors.
-        Shape: [n, k]
-    nbr_indices : array
-        Indices of neighbors.
-        Shape: [n, k]
-    """
-    if is_torch(data_matrix):
-        from .torch_ops import neighbours
-
-        k = min(knn_kernel, len(data_matrix))
-        return neighbours(data_matrix, k, block_size, backend=backend)
-    if backend != "native":
-        raise ValueError("NumPy inputs require knn_backend='native'")
-    return cpu_neighbours(np.asarray(data_matrix), knn_kernel)
-
-
-def cpu_neighbours(x, k):
-    """
-    Distances and indices of the k nearest points to each row of x.
-
-    A tree rules out most pairs of points in low dimension. In higher dimensions
-    it has to visit nearly all of them, and comparing all pairs with matrix
-    products is up to 30 times faster.
-    """
-    if k > len(x):
-        raise ValueError("Expected at least as many points as neighbours.")
-    if x.shape[1] <= 8:
-        return KDTree(x).query(x, np.arange(1, k + 1), workers=blas_threads())
-    # Matrix products lose digits to rounding when the points are far from the origin.
-    x = x - x.mean(0)
-    return NearestNeighbors(n_neighbors=k, algorithm="brute").fit(x).kneighbors(x)
-
-
-def compute_local_bandwidths(
-    nbr_distances: np.ndarray, k_bandwidth: int = 8, bandwidth_type: str = "l2"
-):
-    """
-    Computes local bandwidths from neighbor distances.
+    Root mean square distance from each point to its first k_bandwidth neighbours.
 
     Parameters
     ----------
     nbr_distances : array
-        Distances to neighbors.
+        Distances to neighbours in increasing order, starting with the point itself.
         Shape: [n, k]
     k_bandwidth : int
-        Number of neighbors to use for bandwidth estimation.
-    bandwidth_type : str
-        Method for bandwidth estimation ('k', 'l1', 'l2').
+        Number of neighbours, including the point itself.
 
     Returns
     -------
     local_bandwidths : array
-        Estimated local bandwidths.
         Shape: [n]
     """
-
-    if bandwidth_type == "k":
-        # Use the distance to the k_bandwidth-th neighbor
-        local_bandwidths = nbr_distances[:, k_bandwidth]
-    elif bandwidth_type == "l1":
-        # Mean distance to the first k_bandwidth neighbors
-        local_bandwidths = nbr_distances[:, 1:k_bandwidth].mean(axis=1)
-    elif bandwidth_type == "l2":
-        # Root mean square distance to the first k_bandwidth neighbors
-        local_bandwidths = namespace(nbr_distances).sqrt(
-            (nbr_distances[:, 1:k_bandwidth] ** 2).mean(axis=1))
-    else:
-        raise ValueError(f"Unknown bandwidth_type: {bandwidth_type}")
-
-    return local_bandwidths
+    bandwidths = namespace(nbr_distances).sqrt((nbr_distances[:, 1:k_bandwidth] ** 2).mean(1))
+    if not (bandwidths > 0).all():
+        raise ValueError(
+            "The nearest neighbours of a point coincide with it. Remove repeated "
+            "points, or choose a larger knn_bandwidth or a fixed_bandwidth."
+        )
+    return bandwidths
 
 
 def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
@@ -148,6 +81,48 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
     return interval[0], 2 * slopes(kernel_entries, interval)[0]
 
 
+def tuned_bandwidths(nbr_distances, nbr_indices, bandwidth_variability, knn_bandwidth):
+    """
+    Bandwidths proportional to a power of the density, with the scale that suits the data.
+
+    Parameters
+    ----------
+    nbr_distances, nbr_indices : array
+        Distances to neighbours and their indices.
+        Shape: [n, k]
+    bandwidth_variability : float
+        Exponent β of the density q^β.
+    knn_bandwidth : int
+        Number of neighbours that set the length scale of the density estimate.
+
+    Returns
+    -------
+    bandwidths : array
+        Shape: [n]
+    epsilon : float
+        Scale of the kernel exp(-dist² / (ε bw(x) bw(y))).
+    dim : float
+        Estimated intrinsic dimension.
+    """
+    xp = namespace(nbr_distances)
+    n = len(nbr_distances)
+    epsilons = 2.0 ** asarray(np.arange(-10, 10, 0.25), nbr_distances)
+
+    # Estimate the density q with a kernel as wide as the local spacing of the points.
+    spacing = compute_local_bandwidths(nbr_distances, knn_bandwidth)
+    entries = nbr_distances**2 / (spacing[nbr_indices] * spacing[:, None])
+    epsilon, dim = tune_kernel(entries, epsilons)
+    kernel = xp.exp(-entries / epsilon) / (np.pi * epsilon) ** (dim / 2)
+    density = kernel.sum(1) / (n * spacing**dim)
+
+    # Give q^β the length scale of the data, so that ε has no units and its grid
+    # suits any density of points.
+    bandwidths = density**bandwidth_variability
+    bandwidths = bandwidths * (xp.quantile(spacing, 0.5) / xp.quantile(bandwidths, 0.5))
+    entries = nbr_distances**2 / (bandwidths[nbr_indices] * bandwidths[:, None])
+    return bandwidths, *tune_kernel(entries, epsilons)
+
+
 def markov_chain(
     nbr_distances,
     nbr_indices,
@@ -157,8 +132,10 @@ def markov_chain(
     fixed_bandwidth=None,
 ):
     """
-    Computes the diffusion kernel using a specific Markov chain construction.
-    K_α(x, y) = k(x, y) / (q(x)^α q(y)^α)
+    Computes the diffusion kernel P by normalising a Gaussian kernel twice.
+
+    K(x, y) = exp(-dist² / (ε bw(x) bw(y))) has density estimate q(x) = ∑ K(x, y) / bw(x)^dim.
+    Then P(x, y) is K(x, y) / (q(x) q(y))^α, divided by its row sums.
 
     Parameters
     ----------
@@ -171,13 +148,12 @@ def markov_chain(
     c : float
         Parameter in the estimated weighted Laplacian Δ(f) + c ∇(f) ⋅ ∇(q)/q.
     bandwidth_variability : float
-        Variable bandwidth exponent q^bandwidth_variability.
-        0 for fixed (standard Gaussian), -0.5 for variable (Diffusion Maps).
+        Exponent β of the variable bandwidth q^β.
     knn_bandwidth : int
-        Number of NNs for bandwidth estimation.
+        Number of neighbours that set the length scale of the density estimate.
     fixed_bandwidth : float, optional
-        Explicit Gaussian length scale. When provided, automatic bandwidth
-        estimation and tuning are skipped.
+        Length scale h of the kernel exp(-dist² / h²), in place of a variable
+        bandwidth. This is the case bw = 1, ε = h² and β = 0.
 
     Returns
     -------
@@ -185,93 +161,26 @@ def markov_chain(
         Row-stochastic diffusion kernel matrix.
         Shape: [n, k]
     bandwidths : array
-        Estimated local bandwidths ρ used for the kernel.
+        Local bandwidths ρ = ε bw² / 4 of the diffusion.
         Shape: [n]
     """
-
     xp = namespace(nbr_distances)
-    n, knn_kernel = nbr_distances.shape
-    assert nbr_indices.shape == (n, knn_kernel)
-
-    if fixed_bandwidth is not None:
-        if is_torch(fixed_bandwidth):
-            valid = fixed_bandwidth.ndim == 0 and xp.isfinite(fixed_bandwidth)
-        else:
-            try:
-                fixed_bandwidth = float(fixed_bandwidth)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("fixed_bandwidth must be a positive finite scalar") from exc
-            valid = np.isfinite(fixed_bandwidth)
-        if not valid or fixed_bandwidth <= 0:
-            raise ValueError("fixed_bandwidth must be a positive finite scalar")
-
-        kernel = xp.exp(-(nbr_distances**2) / fixed_bandwidth**2)
-        density_estimate = kernel.sum(axis=1)
-        alpha = 1 - c / 2
-        density_estimate_alpha = density_estimate**(-alpha)
-        kernel_alpha = kernel * (
-            density_estimate_alpha[:, None]
-            * density_estimate_alpha[nbr_indices]
+    if fixed_bandwidth is None:
+        widths, epsilon, dim = tuned_bandwidths(
+            nbr_distances, nbr_indices, bandwidth_variability, knn_bandwidth
         )
-        row_sums = kernel_alpha.sum(axis=1)
-        diffusion_kernel = kernel_alpha / row_sums[:, None]
-        bandwidths = xp.ones_like(row_sums) * (fixed_bandwidth**2 / 4)
-
-        return diffusion_kernel, bandwidths
-
-    # 1. Compute the kernel bandwidths rho via kernel density estimation.
-
-    # Define and tune bandwidths for the density estimation kernel.
-    bandwidths_A = compute_local_bandwidths(
-        nbr_distances, knn_bandwidth, "l2")  # [n]
-    kernel_entries_A = nbr_distances**2 / (
-        bandwidths_A[nbr_indices] * bandwidths_A[:, None]
-    )
-    if is_torch(nbr_distances):
-        dtype, device = nbr_distances.dtype, nbr_distances.device
-        epsilons = 2 ** xp.arange(-10., 10., .25, device=device, dtype=dtype)
+        alpha = 1 - c / 2 + bandwidth_variability * (dim / 2 + 1)
     else:
-        epsilons = 2 ** np.arange(-10, 10, 0.25)
-    epsilon_A, dim_A = tune_kernel(kernel_entries_A, epsilons)
+        if not 0 < fixed_bandwidth < np.inf:
+            raise ValueError("fixed_bandwidth must be a positive finite scalar")
+        widths, epsilon, dim = ones(len(nbr_distances), nbr_distances), fixed_bandwidth**2, 0
+        alpha = 1 - c / 2
 
-    # Compute the kernel density estimate q0 for q.
-    kernel_A = xp.exp(-kernel_entries_A / epsilon_A) / (
-        (np.pi * epsilon_A) ** (dim_A / 2)
-    )  # [n, knn_kernel]
-    density_estimate_A = kernel_A.sum(
-        axis=1) / (n * bandwidths_A**dim_A)  # [n]
-
-    # Define and tune the bandwidths bw with density_estimate_A.
-    bandwidths_B = density_estimate_A**bandwidth_variability  # [n]
-    # Give them the length scale of the data, so that ε has no units and its grid
-    # suits any density of points.
-    bandwidths_B = bandwidths_B * (xp.quantile(bandwidths_A, .5) / xp.quantile(bandwidths_B, .5))
-    kernel_entries_B = nbr_distances**2 / (
-        bandwidths_B[nbr_indices] * bandwidths_B[:, None]
-    )  # [n, knn_kernel]
-    epsilon_B, dim_B = tune_kernel(kernel_entries_B, epsilons)
-
-    # 2. Compute the kernel K using the bandwidths bw.
-
-    # Compute K, and an improved kernel density estimate q1.
-    kernel_B = xp.exp(-kernel_entries_B / epsilon_B)  # [n, knn_kernel]
-    density_estimate_B = kernel_B.sum(axis=1) / (bandwidths_B**dim_B)  # [n]
-
-    # Normalise K with the 'alpha' normalisation, in terms of bandwidth_variability and c.
-    alpha = 1 - c / 2 + bandwidth_variability * (dim_B / 2 + 1)
-    density_estimate_alpha = density_estimate_B ** (-alpha)  # [n]
-    kernel_alpha = kernel_B * (
-        density_estimate_alpha[:, None] * density_estimate_alpha[nbr_indices]
-    )  # [n, k]
-
-    # 3. Compute the Markov chain from K.
-    row_sums = kernel_alpha.sum(axis=1)  # [n]
-    diffusion_kernel = kernel_alpha / row_sums[:, None]  # [n, k]
-
-    # 4. Compute the bandwidths.
-    bandwidths = (epsilon_B * bandwidths_B**2) / 4  # [n]
-
-    return diffusion_kernel, bandwidths
+    kernel = xp.exp(-(nbr_distances**2) / (epsilon * widths[nbr_indices] * widths[:, None]))
+    density = kernel.sum(1) / widths**dim
+    weights = density**-alpha
+    kernel = kernel * (weights[:, None] * weights[nbr_indices])
+    return kernel / kernel.sum(1)[:, None], epsilon * widths**2 / 4
 
 
 def build_symmetric_kernel_matrix(diffusion_kernel, nbr_indices):
@@ -343,31 +252,29 @@ def compute_eigenfunction_basis(
         the first function is constant, up to solver tolerance.
     """
 
-    # Compute eigenfunctions of K via symmetric normalisation.
-    if is_torch(symmetric_kernel_matrix):
-        from .torch_ops import eigenfunctions
+    n = len(row_sums)
+    count = min(max(1, int(n0)), n)
+    if is_torch(row_sums):
+        from .eigenvectors import kernel_eigenvectors
 
-        return eigenfunctions(symmetric_kernel_matrix, row_sums, n0)
-    sym_normalisation = diags(row_sums ** (-1 / 2))
-    K_sym = sym_normalisation @ symmetric_kernel_matrix @ sym_normalisation
-    n = K_sym.shape[0]
-    n0_eff = int(min(max(1, n0), n))
-
-    # Low energy means eigenvalue λ near 1, so take the largest algebraic
-    # eigenvalues (not the largest |λ|, which can be near -1) and reverse
-    # them into increasing energy 1 - λ.
-    if n0_eff < n:
-        # Converge fully from a fixed start, so the same data gives the same
-        # basis. A random start with a loose tolerance moved low Hodge
-        # eigenvalues by tens of percent between runs.
-        start = np.random.default_rng(0).standard_normal(n)
-        _, vectors = eigsh(K_sym, n0_eff, which="LA", v0=start)
+        vectors = kernel_eigenvectors(symmetric_kernel_matrix, row_sums, count)
     else:
-        _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
+        scale = diags(row_sums**-0.5)
+        normalised = scale @ symmetric_kernel_matrix @ scale
+        # Low energy means eigenvalue λ near 1, so take the largest algebraic
+        # eigenvalues (not the largest |λ|, which can be near -1) and reverse
+        # them into increasing energy 1 - λ.
+        if count < n:
+            # Converge fully from a fixed start, so the same data gives the same basis.
+            start = np.random.default_rng(0).standard_normal(n)
+            _, vectors = eigsh(normalised, count, which="LA", v0=start)
+        else:
+            _, vectors = np.linalg.eigh(normalised.toarray() if issparse(normalised) else normalised)
+        vectors = vectors[:, ::-1]
 
     # Normalise so the basis is orthonormal for the probability measure
-    # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph.
-    basis = (sym_normalisation @ vectors[:, ::-1]) * np.sqrt(row_sums.sum())
-    if basis[:, 0].sum() < 0:
-        basis[:, 0] *= -1
-    return basis
+    # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph. The sign of
+    # an eigenfunction is arbitrary, so make each one positive at the first point.
+    xp = namespace(row_sums)
+    basis = xp.sqrt(row_sums.sum() / row_sums)[:, None] * vectors
+    return basis * xp.where(basis[0] < 0, -1, 1)

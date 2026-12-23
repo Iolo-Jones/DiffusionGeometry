@@ -2,39 +2,43 @@ from __future__ import annotations
 
 from functools import cached_property, partial
 from math import comb
-from typing import Optional, Union
+from typing import Union
 
 import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry import operators, tensors
 from diffusion_geometry._array import (
     arange,
     asarray,
+    contract,
     eye,
     index_sum,
     indices,
     integrate,
+    is_complex,
     is_torch,
+    map_rows,
     namespace,
     row_blocks,
     sqrt_nonnegative,
 )
 from diffusion_geometry.core import (
     ImmersedMarkovTriple,
-    SymmetricKernelConstructor,
+    build_symmetric_kernel_matrix,
     carre_du_champ_graph,
     carre_du_champ_knn,
+    compute_eigenfunction_basis,
+    integrated_energy,
     knn_graph,
     markov_chain,
-    integrated_energy,
     regularise_diffusion,
 )
+from diffusion_geometry.core.diffusion.diffusion_process import kernel_degrees
+from diffusion_geometry.core.diffusion.measure import integration_weights
 from diffusion_geometry.core.diffusion.regularise import bandlimit_projection
-from diffusion_geometry.core.diffusion.symmetric_kernel import integration_weights
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
-from .cache import cache_by_degree
+from .cache import DiffusionGeometryCache, cache_by_degree
 
 
 class DiffusionGeometry:
@@ -60,7 +64,9 @@ class DiffusionGeometry:
     def __init__(
         self,
         triple: ImmersedMarkovTriple,
-        **kwargs,
+        *,
+        n_coefficients: int | None = None,
+        rcond: float = 1e-5,
     ) -> None:
         """
         Initialize the DiffusionGeometry object.
@@ -68,36 +74,23 @@ class DiffusionGeometry:
         Parameters
         ----------
         triple : ImmersedMarkovTriple
-            The underlying Markov triple containing the kernel, measure, function basis, and immersion coordinates.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - n_coefficients (int, optional): Number of coefficients for tensor expansions.
-              Defaults to n_function_basis.
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
+            The Markov triple (M, μ, Γ) with its function basis and immersion coordinates.
+        n_coefficients : int, optional
+            Number of functions φ_i in the expansions of tensors. Fewer make the
+            matrices smaller. By default we use the whole function basis.
+        rcond : float
+            Leave out directions in which the Gram matrix has an eigenvalue of at most rcond.
         """
+        if is_complex(triple.function_basis):
+            raise ValueError("Use the real and imaginary parts as separate basis functions.")
         self.triple = triple
-        self.rcond = float(kwargs.get("rcond", 1e-5))
-        self.n_function_basis = self.triple.n_function_basis
-
-        # Determine n_coefficients
-        n_coefficients = kwargs.get("n_coefficients")
-        self.n_coefficients = (
-            int(n_coefficients) if n_coefficients is not None else self.n_function_basis
-        )
-        self.n_coefficients = min(self.n_coefficients, self.n_function_basis)
-
-        # Cache for all the reused objects
-        from diffusion_geometry.core import DiffusionGeometryCache
-
-        self.cache = DiffusionGeometryCache(self.triple)
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, DiffusionGeometry):
-            return NotImplemented
-        return self is other
-
-    def __hash__(self) -> int:
-        return id(self)
+        self.rcond = float(rcond)
+        self.n_function_basis = triple.n_function_basis
+        self.n_coefficients = self.n_function_basis
+        if n_coefficients is not None:
+            self.n_coefficients = min(int(n_coefficients), self.n_function_basis)
+        # Fields such as Γ(x_i, x_j) that several operators share.
+        self.cache = DiffusionGeometryCache(triple)
 
     # -------------------------------------------------------------------------
     # Properties
@@ -130,114 +123,42 @@ class DiffusionGeometry:
 
     # -------------------------------------------------------------------------
     # Constructors from different data sources
+    #
+    # A point cloud gives a neighbour graph, and a neighbour graph gives a kernel.
+    # Each constructor takes the options for its own step and passes on the others.
     # -------------------------------------------------------------------------
 
     @classmethod
-    def from_knn_kernel(
+    def from_point_cloud(
         cls,
-        nbr_indices: np.ndarray,
-        kernel: np.ndarray,
-        immersion_coords: np.ndarray,
+        data_matrix: np.ndarray,
+        fixed_bandwidth: float | None = None,
+        *,
+        knn_kernel: int = 32,
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct from a precomputed kernel defined on a neighbour graph.
+        Construct from raw data.
 
         Parameters
         ----------
-        nbr_indices : np.ndarray
-            Indices of the k-nearest neighbours for each point.
-        kernel : np.ndarray
-            The kernel weights for the edges defined by nbr_indices.
-        immersion_coords : np.ndarray
-            Coordinates of the data points.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
-            - n_function_basis (int, default=50): Number of coefficient functions to compute.
-            - n_coefficients (int, optional): Number of coefficients for tensor expansions.
-            - regularisation_method (str, default="diffusion"): Method for regularisation
-              ('diffusion', 'bandlimit', or 'none').
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure: "uniform" (default), "kernel" for normalised degrees
-              of (P + Pᵀ)/2, or one nonnegative mass per point.
-            - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
-            - use_mean_centres (bool, default=True): Whether to use mean centering for CDC.
+        data_matrix : NumPy array or torch tensor
+            One point per row. Torch operations follow its device. The choice of
+            neighbours is discrete, and gradients flow through their distances.
+            Shape: [n, D]
+        fixed_bandwidth : float, optional
+            See from_knn_graph.
+        knn_kernel : int
+            Number of neighbours of each point, including itself.
+        **kwargs
+            Options of from_knn_graph, from_knn_kernel and DiffusionGeometry,
+            such as n_function_basis, immersion_coords or n_coefficients.
         """
-        bandwidths = kwargs.get("bandwidths")
-        n_function_basis = kwargs.get("n_function_basis", 50)
-        n_coefficients = kwargs.pop("n_coefficients", None)
-        regularisation_method = kwargs.get("regularisation_method", "diffusion")
-        rcond = kwargs.pop("rcond", 1e-5)
-        measure = kwargs.get("measure")
-        function_basis = kwargs.get("function_basis")
-        use_mean_centres = kwargs.get("use_mean_centres", True)
-        data_matrix = kwargs.get("data_matrix")
-
-        like = kernel if is_torch(kernel) else immersion_coords
-        if is_torch(like) and not like.is_floating_point():
-            like = like.float()
-        kernel = asarray(kernel, like)
-        if data_matrix is not None:
-            data_matrix = asarray(data_matrix, kernel)
-        bandwidths = asarray(bandwidths, kernel) if bandwidths is not None else None
-
-        # Resolve any missing data using SymmetricKernelConstructor
-        constructor = SymmetricKernelConstructor(
-            nbr_indices=nbr_indices,
-            kernel=kernel,
-        )
-        nbr_indices = constructor.nbr_indices
-        measure = constructor.resolve_measure(measure)
-        function_basis = constructor.resolve_function_basis(
-            n_function_basis, function_basis
-        )
-
-        # Kernel eigenfunctions need not be orthonormal for the chosen μ.
-        # Build the weighted projection once for all bandlimited signals.
-        if regularisation_method == "bandlimit":
-            regularise = bandlimit_projection(function_basis, measure)
-        elif regularisation_method == "diffusion":
-            regularise = partial(
-                regularise_diffusion, kernel=kernel, nbr_indices=nbr_indices
-            )
-        elif regularisation_method == "none":
-            regularise = None
-        else:
-            raise ValueError(f"Unknown regularisation method: {regularisation_method}")
-
-        immersion_regularise = regularise if regularise is not None else asarray
-        immersion_coords = constructor.resolve_immersion(
-            immersion_regularise, data_matrix, immersion_coords
-        )
-
-        # Define carré du champ
-        cdc = partial(
-            carre_du_champ_knn,
-            diffusion_kernel=kernel,
-            nbr_indices=nbr_indices,
-            bandwidths=bandwidths,
-            use_mean_centres=use_mean_centres,
-        )
-
-        triple = ImmersedMarkovTriple(
-            function_basis=function_basis,
-            measure=measure,
-            carre_du_champ=cdc,
-            energy=partial(
-                integrated_energy, kernel=kernel, neighbours=nbr_indices,
-                bandwidths=bandwidths, use_mean_centres=use_mean_centres,
-            ),
-            immersion_coords=immersion_coords,
-            data_matrix=data_matrix,
-            regularise=regularise,
-        )
-
-        return cls(
-            triple=triple,
-            n_coefficients=n_coefficients,
-            rcond=rcond,
-            **kwargs,
+        if is_torch(data_matrix) and not data_matrix.is_floating_point():
+            raise TypeError("Point clouds require real floating-point tensors.")
+        nbr_distances, nbr_indices = knn_graph(data_matrix, knn_kernel)
+        return cls.from_knn_graph(
+            nbr_indices, nbr_distances, fixed_bandwidth, data_matrix=data_matrix, **kwargs
         )
 
     @classmethod
@@ -245,108 +166,154 @@ class DiffusionGeometry:
         cls,
         nbr_indices: np.ndarray,
         nbr_distances: np.ndarray,
-        fixed_bandwidth: Optional[float] = None,
+        fixed_bandwidth: float | None = None,
+        *,
+        immersion_coords: np.ndarray | None = None,
+        c: float = 0.0,
+        bandwidth_variability: float = -0.5,
+        knn_bandwidth: int = 8,
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct from a pre-built neighbour graph and coordinates.
+        Construct from the nearest neighbours of each point.
 
         Parameters
         ----------
-        nbr_indices : np.ndarray
-            Indices of the k-nearest neighbours.
-        nbr_distances : np.ndarray
-            Distances to the k-nearest neighbours.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - immersion_coords (np.ndarray, optional): Coordinates of the data points.
-            - n_function_basis (int, default=50): Number of coefficient functions.
-            - n_coefficients (int, optional): Number of coefficients.
-            - regularisation_method (str, default='diffusion'): Regularisation method.
-            - c (float, default=0.0): Parameter for Markov chain construction.
-            - bandwidth_variability (float, default=-0.5): Parameter for bandwidth variability.
-            - knn_bandwidth (int, default=8): Number of neighbours for bandwidth estimation.
-            - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure: "uniform" (default), "kernel" for normalised degrees
-              of (P + Pᵀ)/2, or one nonnegative mass per point.
-            - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
-            - use_mean_centres (bool, default=True): Whether to use mean centering.
+        nbr_indices, nbr_distances : array
+            Indices of the neighbours and their distances.
+            Shape: [n, k]
+        fixed_bandwidth : float, optional
+            Length scale h of the Gaussian kernel exp(-dist² / h²). By default
+            the scale varies with the density of the points and is tuned.
+        immersion_coords : array, optional
+            Coordinates x_i that generate the tensors. By default these are
+            the regularised data_matrix.
+            Shape: [n, d]
+        c : float
+            Estimate the weighted Laplacian Δ(f) + c ∇(f) ⋅ ∇(q)/q, for density q.
+        bandwidth_variability : float
+            Exponent β of the variable bandwidth q^β.
+        knn_bandwidth : int
+            Number of neighbours that set the length scale of the density estimate.
+        **kwargs
+            Options of from_knn_kernel and DiffusionGeometry.
         """
         if is_torch(nbr_distances):
             nbr_indices = indices(nbr_indices, nbr_distances)
         kernel, bandwidths = markov_chain(
-            nbr_distances=nbr_distances,
-            nbr_indices=nbr_indices,
-            c=kwargs.get("c", 0.0),
-            bandwidth_variability=kwargs.get("bandwidth_variability", -0.5),
-            knn_bandwidth=kwargs.get("knn_bandwidth", 8),
+            nbr_distances,
+            nbr_indices,
+            c=c,
+            bandwidth_variability=bandwidth_variability,
+            knn_bandwidth=knn_bandwidth,
             fixed_bandwidth=fixed_bandwidth,
         )
-        immersion_coords = kwargs.pop("immersion_coords", None)
-
         return cls.from_knn_kernel(
-            nbr_indices=nbr_indices,
-            kernel=kernel,
-            bandwidths=bandwidths,
-            immersion_coords=immersion_coords,
-            **kwargs,
+            nbr_indices, kernel, immersion_coords, bandwidths=bandwidths, **kwargs
         )
 
     @classmethod
-    def from_point_cloud(
+    def from_knn_kernel(
         cls,
-        data_matrix: np.ndarray,
-        fixed_bandwidth: Optional[float] = None,
+        nbr_indices: np.ndarray,
+        kernel: np.ndarray,
+        immersion_coords: np.ndarray | None,
+        *,
+        bandwidths: np.ndarray | None = None,
+        data_matrix: np.ndarray | None = None,
+        n_function_basis: int = 50,
+        function_basis: np.ndarray | None = None,
+        measure="uniform",
+        regularisation_method: str = "diffusion",
+        use_mean_centres: bool = True,
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct a diffusion geometry instance directly from raw data.
+        Construct from a precomputed kernel on a neighbour graph.
 
         Parameters
         ----------
-        data_matrix : NumPy array or torch tensor
-            The input data matrix (n_samples, n_features). Torch operations
-            follow its device. Neighbour selection is discrete. Gradients
-            flow through distances on the selected graph.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - n_function_basis (int, default=50): Number of coefficient functions.
-            - n_coefficients (int, optional): Number of coefficients.
-            - immersion_coords (np.ndarray, optional): Explicit coordinates if different from data.
-            - knn_kernel (int, default=32): Number of neighbours for graph construction.
-            - knn_backend (str, default="native"): Set to "keops" to fuse
-              torch distance computation and neighbour selection with PyKeOps.
-            - knn_block_size (int, optional): Query rows per native torch distance block.
-              The default targets at most 64 MiB for the distance table.
-            - function_basis (array, optional): Supply an (n, m) trial matrix
-              to bypass the eigenproblem. Recommended for large training runs.
-            - c (float, default=0.0): Parameter for Markov chain construction.
-            - bandwidth_variability (float, default=-0.5): Parameter for bandwidth variability.
-            - knn_bandwidth (int, default=8): Number of neighbours for bandwidth estimation.
-            - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
-            - regularisation_method (str, default='diffusion'): Regularisation method.
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure: "uniform" (default), "kernel" for normalised degrees
-              of (P + Pᵀ)/2, or one nonnegative mass per point.
-            - use_mean_centres (bool, default=True): Whether to use mean centering.
+        nbr_indices : array
+            Indices of the neighbours of each point.
+            Shape: [n, k]
+        kernel : array
+            Transition probabilities P to these neighbours.
+            Shape: [n, k]
+        immersion_coords : array
+            Coordinates x_i that generate the tensors. If None, we use the
+            regularised data_matrix.
+            Shape: [n, d]
+        bandwidths : array, optional
+            Local bandwidths ρ in Γ = Cov / (2ρ), by default 1.
+            Shape: [n]
+        data_matrix : array, optional
+            Ambient coordinates of the points.
+            Shape: [n, D]
+        n_function_basis : int
+            Number of eigenfunctions of the kernel to use as the basis {φ_i}.
+        function_basis : array, optional
+            Values of other functions φ_i to use as the basis. This avoids the
+            eigenproblem, which we recommend for large training runs.
+            Shape: [n, n0]
+        measure : {"uniform", "kernel"} or array
+            Give each point the mass 1/n, or its normalised degree in (P + Pᵀ)/2,
+            or a nonnegative mass from an array of shape [n].
+        regularisation_method : {"diffusion", "bandlimit", "none"}
+            Smooth fields by one step of diffusion, by projecting onto the span
+            of {φ_i}, or not at all.
+        use_mean_centres : bool
+            Centre the covariance at the local mean, not at the point itself.
+        **kwargs
+            Options of DiffusionGeometry.
         """
-        if is_torch(data_matrix) and not data_matrix.is_floating_point():
-            raise TypeError("Point clouds require real floating-point tensors.")
-        nbr_distances, nbr_indices = knn_graph(
-            data_matrix=data_matrix,
-            knn_kernel=kwargs.get("knn_kernel", 32),
-            block_size=kwargs.get("knn_block_size"),
-            backend=kwargs.get("knn_backend", "native"),
-        )
-        kwargs["data_matrix"] = data_matrix
+        like = kernel if is_torch(kernel) else immersion_coords
+        if is_torch(like) and not like.is_floating_point():
+            like = like.float()
+        kernel = asarray(kernel, like)
+        nbr_indices = indices(nbr_indices, kernel)
+        if bandwidths is not None:
+            bandwidths = asarray(bandwidths, kernel)
 
-        return cls.from_knn_graph(
-            nbr_indices=nbr_indices,
-            nbr_distances=nbr_distances,
-            fixed_bandwidth=fixed_bandwidth,
-            **kwargs,
+        measure = integration_weights(
+            measure, len(kernel), kernel, degrees=partial(kernel_degrees, kernel, nbr_indices)
         )
+        if function_basis is None:
+            function_basis = compute_eigenfunction_basis(
+                *build_symmetric_kernel_matrix(kernel, nbr_indices), n0=n_function_basis
+            )
+        function_basis = asarray(function_basis, kernel)
+
+        if regularisation_method == "diffusion":
+            regularise = partial(regularise_diffusion, kernel=kernel, nbr_indices=nbr_indices)
+        elif regularisation_method == "bandlimit":
+            regularise = bandlimit_projection(function_basis, measure)
+        elif regularisation_method == "none":
+            regularise = asarray
+        else:
+            raise ValueError(f"Unknown regularisation method: {regularisation_method}")
+
+        if data_matrix is not None:
+            data_matrix = asarray(data_matrix, kernel)
+        if immersion_coords is not None:
+            immersion_coords = asarray(immersion_coords, kernel)
+        elif data_matrix is not None:
+            immersion_coords = regularise(data_matrix)
+        else:
+            raise ValueError("Provide data_matrix and/or immersion_coords.")
+
+        walk = dict(bandwidths=bandwidths, use_mean_centres=use_mean_centres)
+        triple = ImmersedMarkovTriple(
+            function_basis=function_basis,
+            measure=measure,
+            carre_du_champ=partial(
+                carre_du_champ_knn, diffusion_kernel=kernel, nbr_indices=nbr_indices, **walk
+            ),
+            energy=partial(integrated_energy, kernel=kernel, neighbours=nbr_indices, **walk),
+            immersion_coords=immersion_coords,
+            data_matrix=data_matrix,
+            regularise=regularise,
+        )
+        return cls(triple, **kwargs)
 
     @classmethod
     def from_sparse_matrix(
@@ -367,28 +334,17 @@ class DiffusionGeometry:
             The sparse matrix representing the graph kernel/adjacency.
         immersion_coords : np.ndarray
             Coordinates of the nodes.
-        **kwargs : dict, optional
-            As in from_graph_kernel. By default each vertex has mass 1/n.
-            With measure="kernel", masses are proportional to column sums.
+        **kwargs
+            Options of from_graph_kernel and DiffusionGeometry.
         """
         if is_torch(sparse_matrix):
             coo = sparse_matrix.to_sparse_coo().coalesce()
             edge_index = coo.indices().flip(0)
             return cls.from_graph_kernel(edge_index, coo.values(), immersion_coords, **kwargs)
         coo = sparse_matrix.tocoo()
-        # Sparse kernels are typically stored as K[i, j] where i is the point
-        # at which local expectations are evaluated and j is the neighbour.
-        # The graph carré du champ expects edges encoded as (source=j, target=i),
-        # so we transpose the sparse (row, col) convention into (col, row).
+        # K[i, j] weighs the step from i to its neighbour j. Edges list the neighbour first.
         edge_index = np.vstack((coo.col, coo.row))
-        kernel = coo.data
-
-        return cls.from_graph_kernel(
-            edge_index=edge_index,
-            kernel=kernel,
-            immersion_coords=immersion_coords,
-            **kwargs,
-        )
+        return cls.from_graph_kernel(edge_index, coo.data, immersion_coords, **kwargs)
 
     @classmethod
     def from_graph_kernel(
@@ -396,37 +352,42 @@ class DiffusionGeometry:
         edge_index: np.ndarray,
         kernel: np.ndarray,
         immersion_coords: np.ndarray,
+        *,
+        bandwidths: np.ndarray | None = None,
+        function_basis: np.ndarray | None = None,
+        measure="uniform",
+        use_mean_centres: bool = False,
         **kwargs,
     ) -> "DiffusionGeometry":
         """
-        Construct from a precomputed kernel defined on an arbitrary graph.
+        Construct from a precomputed kernel on an arbitrary graph.
 
         Parameters
         ----------
-        edge_index : np.ndarray
-            Shape (2, n_edges). Column (j, i) contributes the observation
-            at neighbour j to the local average at centre i.
-        kernel : np.ndarray
+        edge_index : array
+            Column (j, i) contributes the observation at neighbour j to the
+            local average at centre i.
+            Shape: [2, n_edges]
+        kernel : array
             Transition probabilities Pᵢⱼ in the same order as the edge columns.
-        immersion_coords : np.ndarray
-            Coordinates of the nodes.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - measure: "uniform" (default), "kernel" for normalised column
-              sums of P, or one nonnegative mass per point.
-            - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
-            - use_mean_centres (bool, default=False): Whether to use mean centering.
+            Shape: [n_edges]
+        immersion_coords : array
+            Coordinates x_i that generate the tensors.
+            Shape: [n, d]
+        bandwidths : array, optional
+            Local bandwidths ρ in Γ = Cov / (2ρ), by default 1.
+            Shape: [n]
+        function_basis : array, optional
+            Values of the functions φ_i, by default the indicators of the vertices.
+            Shape: [n, n0]
+        measure : {"uniform", "kernel"} or array
+            Give each vertex the mass 1/n, or its normalised column sum in P,
+            or a nonnegative mass from an array of shape [n].
+        use_mean_centres : bool
+            Centre the covariance at the local mean, not at the vertex itself.
+        **kwargs
+            Options of DiffusionGeometry.
         """
-        bandwidths = kwargs.get("bandwidths")
-        rcond = kwargs.pop("rcond", 1e-5)
-        n_coefficients = kwargs.pop("n_coefficients", None)
-
-        measure = kwargs.get("measure")
-        function_basis = kwargs.get("function_basis")
-        use_mean_centres = kwargs.get("use_mean_centres", False)
-
         n = immersion_coords.shape[0]
         if is_torch(immersion_coords) or is_torch(kernel):
             like = immersion_coords if is_torch(immersion_coords) else kernel
@@ -437,44 +398,33 @@ class DiffusionGeometry:
             edge_index = indices(edge_index, like)
             if bandwidths is not None:
                 bandwidths = asarray(bandwidths, like)
-        if isinstance(measure, str) and measure == "kernel":
-            # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
-            column_sums = index_sum(kernel, edge_index[0], n)
-            total = column_sums.sum()
-            if total <= 0:
-                raise ValueError("The kernel measure requires positive total mass.")
-            measure = column_sums / total
-        measure = integration_weights(n, measure, like=kernel)
+
+        # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
+        measure = integration_weights(
+            measure, n, kernel, degrees=partial(index_sum, kernel, edge_index[0], n)
+        )
         if function_basis is None:
             function_basis = eye(n, kernel)
-        function_basis = asarray(function_basis, kernel)
 
-        cdc = partial(
-            carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,
-            bandwidths=bandwidths, use_mean_centres=use_mean_centres,
-        )
-
+        walk = dict(bandwidths=bandwidths, use_mean_centres=use_mean_centres)
         triple = ImmersedMarkovTriple(
-            function_basis=function_basis,
+            function_basis=asarray(function_basis, kernel),
             measure=measure,
-            carre_du_champ=cdc,
-            energy=partial(
-                integrated_energy, kernel=kernel, neighbours=edge_index,
-                bandwidths=bandwidths, use_mean_centres=use_mean_centres,
+            carre_du_champ=partial(
+                carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index, **walk
             ),
+            energy=partial(integrated_energy, kernel=kernel, neighbours=edge_index, **walk),
             immersion_coords=immersion_coords,
         )
-
-        return cls(
-            triple=triple,
-            n_coefficients=n_coefficients,
-            rcond=rcond,
-        )
+        return cls(triple, **kwargs)
 
     @classmethod
     def from_edges(
         cls,
         edge_index: np.ndarray,
+        *,
+        immersion_coords: np.ndarray | None = None,
+        measure="uniform",
         **kwargs,
     ) -> "DiffusionGeometry":
         """
@@ -486,45 +436,36 @@ class DiffusionGeometry:
 
         Parameters
         ----------
-        edge_index : np.ndarray
-            Shape (2, n_edges). Each column (j, i) lists j as a neighbour of i.
-            Include both directions for an undirected edge.
-        **kwargs : dict, optional
-            Additional configuration parameters:
-            - measure: "uniform" (default), "degree" for unnormalised
-              in-degrees, or one nonnegative mass per vertex.
-            - immersion_coords (np.ndarray, optional): Coordinates, defaults to identity.
-            - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - Other arguments passed to from_graph_kernel.
+        edge_index : array
+            Each column (j, i) lists j as a neighbour of i. Include both
+            directions for an undirected edge.
+            Shape: [2, n_edges]
+        immersion_coords : array, optional
+            Coordinates x_i that generate the tensors, by default the
+            indicators of the vertices.
+            Shape: [n, d]
+        measure : {"uniform", "degree"} or array
+            Give each vertex the mass 1/n, or its unnormalised in-degree,
+            or a nonnegative mass from an array of shape [n].
+        **kwargs
+            Options of from_graph_kernel and DiffusionGeometry.
         """
-        immersion_coords = kwargs.pop("immersion_coords", None)
-
         like = immersion_coords if is_torch(immersion_coords) else edge_index
         edge_index = indices(edge_index, like)
-        if immersion_coords is None:
-            n = int(edge_index.max()) + 1
-        else:
-            n = len(immersion_coords)
+        n = int(edge_index.max()) + 1 if immersion_coords is None else len(immersion_coords)
 
         # Each of the dᵢ entries with centre i carries probability 1/dᵢ.
         centres = edge_index[1]
         degrees = namespace(edge_index).bincount(centres, minlength=n)
-        edge_weights = 1.0 / degrees[centres]
+        kernel = 1.0 / degrees[centres]
         if immersion_coords is None:
-            immersion_coords = eye(n, edge_weights)
-
-        measure = kwargs.get("measure")
-        if isinstance(measure, str):
-            if measure == "degree":
-                kwargs["measure"] = degrees
-            elif measure != "uniform":
-                raise ValueError("Expected measure='uniform', 'degree', or an array.")
-
+            immersion_coords = eye(n, kernel)
+        if isinstance(measure, str) and measure == "degree":
+            measure = degrees
+        elif isinstance(measure, str) and measure != "uniform":
+            raise ValueError("Expected measure='uniform', 'degree', or an array.")
         return cls.from_graph_kernel(
-            edge_index=edge_index,
-            kernel=edge_weights,
-            immersion_coords=immersion_coords,
-            **kwargs,
+            edge_index, kernel, immersion_coords, measure=measure, **kwargs
         )
 
     # -------------------------------------------------------------------------
@@ -611,7 +552,7 @@ class DiffusionGeometry:
         """
         Pointwise norm of a tensor field.
 
-        ‖a‖_p = √(g_p(a, a))
+        ‖a‖_p = √(g_p(ā, a))
 
         Parameters
         ----------
@@ -624,7 +565,7 @@ class DiffusionGeometry:
             The pointwise norm ‖a‖ evaluated at each data point.
             Shape: [..., n]
         """
-        return sqrt_nonnegative(self.g(a, a))
+        return sqrt_nonnegative(a.space.metric_apply(a.coeffs.conj(), a.coeffs).real)
 
     def inner(
         self, a: "tensors.Tensor", b: "tensors.Tensor"
@@ -632,7 +573,7 @@ class DiffusionGeometry:
         """
         L² inner product of two tensors in the same space.
 
-        ⟨a, b⟩ = ∫ g(a, b) dμ
+        ⟨a, b⟩ = ∫ g(ā, b) dμ, conjugating complex coefficients of a.
 
         Parameters
         ----------
@@ -648,9 +589,9 @@ class DiffusionGeometry:
         assert compatible_batches(
             a.batch_shape, b.batch_shape
         ), f"Batch shapes {a.batch_shape} vs {b.batch_shape} are not compatible"
-        result = contract("AB,...A,...B->...", a.space.gram, a.coeffs, b.coeffs)
+        result = contract("AB,...A,...B->...", a.space.gram, a.coeffs.conj(), b.coeffs)
         if result.ndim == 0 and not is_torch(result):
-            return float(result)
+            return result.item()
         return result
 
     def norm(self, a: "tensors.Tensor") -> Union[float, np.ndarray]:
@@ -669,7 +610,7 @@ class DiffusionGeometry:
         norm : float or np.ndarray
             The global L² norm ‖a‖.
         """
-        return sqrt_nonnegative(self.inner(a, a))
+        return sqrt_nonnegative(self.inner(a, a).real)
 
     # -------------------------------------------------------------------------
     # First-order derivatives: d, grad, codifferential, div
@@ -835,7 +776,7 @@ class DiffusionGeometry:
         Hessian operator mapping functions to symmetric (0,2)-tensors.
 
         Hess : A ↦ Sym²(T*M)
-        f ↦ Hess(f) ∇df
+        f ↦ Hess(f) = ∇df
         """
         weak_matrix = operators.hessian_02_sym_weak(
             self.triple.function_basis,
@@ -993,8 +934,16 @@ class DiffusionGeometry:
         if not 1 <= d <= self.dim:
             raise ValueError(f"The dimension must be between 1 and {self.dim}, but got {d}.")
         gamma = self.cache.gamma_coords
-        eigenvalues, vectors = namespace(gamma).linalg.eigh(gamma)
-        return eigenvalues[:, -d:], vectors[:, :, -d:]
+        xp = namespace(gamma)
+
+        def leading(rows):
+            values, vectors = xp.linalg.eigh(gamma[rows])
+            return xp.concatenate((values[:, None, -d:], vectors[:, :, -d:]), 1)
+
+        # On a GPU each matrix needs far more workspace than its own size, and one
+        # call for 50,000 of them fails. This width gives blocks of 4096 in float32.
+        pairs = map_rows(leading, self.n, 4096, gamma)
+        return pairs[:, 0], pairs[:, 1:]
 
     def second_fundamental_form(self, d: int) -> np.ndarray:
         """
@@ -1121,17 +1070,12 @@ class DiffusionGeometry:
         if degree == 0:
             return self.function(form_data)
 
-        form_data = asarray(form_data, self.function_basis)
         return tensors.Form.from_pointwise_basis(form_data, self, degree)
 
     def tensor02(self, tensor_data):
         """Create a Tensor02 object from data basis values."""
-
-        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02.from_pointwise_basis(tensor_data, self)
 
     def tensor02sym(self, tensor_data):
         """Create a symmetric (0,2)-tensor object from data basis values."""
-
-        tensor_data = asarray(tensor_data, self.function_basis)
         return tensors.Tensor02Sym.from_pointwise_basis(tensor_data, self)

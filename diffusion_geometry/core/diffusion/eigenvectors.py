@@ -1,0 +1,96 @@
+"""Leading eigenvectors of a sparse symmetric kernel in torch, on any device."""
+
+import math
+import warnings
+
+import numpy as np
+import torch
+from scipy import sparse
+from scipy.sparse.csgraph import reverse_cuthill_mckee
+
+from diffusion_geometry._array import eigh, indices, to_numpy
+
+
+def chebyshev_filter(matrix, block, low, degree):
+    """
+    Apply the Chebyshev polynomial T_m of the given degree m to a symmetric matrix A,
+    and return T_m(ℓ(A)) X for a block X, where ℓ maps [-1, low] to [-1, 1].
+
+    T_m stays within [-1, 1] on that interval and grows quickly outside it, so this
+    amplifies the eigenvectors of A with eigenvalues above low. The recurrence
+    T_{j+1}(x) = 2x T_j(x) − T_{j−1}(x) needs m products with A and no other matrix.
+    Each product uses the last, so they must run in order, but torch shares every
+    one between its threads or runs it on the GPU.
+    """
+    centre, radius = (low - 1) / 2, (low + 1) / 2
+    previous, block = block, (matrix @ block - centre * block) / radius
+    for _ in range(degree - 1):
+        previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
+    return block
+
+
+def leading_eigenvectors(matrix, count, max_iterations=100):
+    """
+    Eigenvectors of the largest eigenvalues of a sparse symmetric matrix
+    with spectrum in [-1, 1], largest first.
+
+    This is subspace iteration with a Chebyshev filter. Each step amplifies the leading
+    modes in a block of vectors, makes the block orthonormal, and diagonalises the
+    matrix on its span. The smallest eigenvalue found there becomes the next low.
+    """
+    n, eps = len(matrix), torch.finfo(matrix.dtype).eps
+    # Spare vectors separate the last wanted mode from the unwanted ones.
+    width = min(n, count + max(8, count // 2))
+    # Start from a fixed block, so the same data gives the same basis.
+    generator = torch.Generator(device=matrix.device).manual_seed(0)
+    block = torch.randn(n, width, generator=generator, dtype=matrix.dtype, device=matrix.device)
+    low, error = 0.0, math.inf
+    for _ in range(max_iterations):
+        # Amplify eigenvalue 1 by T_m(ℓ(1)) = 1/√eps, which keeps the block well conditioned.
+        degree = max(2, int(math.acosh(eps**-0.5) / math.acosh((3 - low) / (1 + low))))
+        block = torch.linalg.qr(chebyshev_filter(matrix, block, low, degree)).Q
+        image = matrix @ block
+        values, rotation = eigh(block.T @ image)
+        block, image = block @ rotation, image @ rotation
+        residuals = torch.linalg.vector_norm(image - values * block, dim=0)
+        previous_error, error = error, residuals[-count:].max().item()
+        # Rounding errors accumulate with the degree. They also grow with n, by an
+        # amount that depends on the machine, so stop when a small error stalls.
+        stalled = previous_error / 2 < error < eps**0.5
+        if error <= max(20, degree) * eps or stalled:
+            break
+        # A block full of eigenvalues near 1 would need polynomials of enormous degree.
+        low = min(values[0].item(), 1 - 1e-3)
+    else:
+        warnings.warn("The eigenfunction basis did not fully converge.")
+    return block[:, -count:].flip(1)
+
+
+def _nearby_positions(i, j, n):
+    """
+    Renumber the vertices of a graph so that neighbours have similar numbers.
+
+    Vertex v moves to position[v]. A product with the matrix of the graph then
+    reads nearby rows from the cache, and is about twice as fast.
+    """
+    graph = sparse.csr_matrix((np.ones(len(i)), (to_numpy(i), to_numpy(j))), shape=(n, n))
+    order = reverse_cuthill_mckee(graph, symmetric_mode=True)
+    return indices(np.argsort(order), i)
+
+
+def kernel_eigenvectors(kernel, degrees, count):
+    """The first eigenvectors of D⁻¹ᐟ² K D⁻¹ᐟ², from the largest eigenvalue down."""
+    scale = degrees.rsqrt()
+    # The iterative solver has no backward pass. Use a supplied trial basis
+    # for large training runs.
+    if len(degrees) < 3 * count or kernel.requires_grad:
+        matrix = scale[:, None] * kernel.to_dense() * scale
+        return torch.linalg.eigh(matrix).eigenvectors[:, -count:].flip(1)
+
+    i, j = kernel.indices()
+    values = kernel.values() * scale[i] * scale[j]
+    position = _nearby_positions(i, j, len(degrees))
+    symmetric = torch.sparse_coo_tensor(
+        position[kernel.indices()], values, kernel.shape, check_invariants=False
+    ).to_sparse_csr()
+    return leading_eigenvectors(symmetric, count)[position]

@@ -6,15 +6,11 @@ The space of vector fields.
 
 from __future__ import annotations
 
-from functools import cached_property
-from typing import TYPE_CHECKING
+import numpy as np
 
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
-
-if TYPE_CHECKING:
-    from .vector_field import VectorField
-    import numpy as np
+from .vector_field import VectorField
 
 
 class VectorFieldSpace(BaseTensorSpace):
@@ -23,6 +19,12 @@ class VectorFieldSpace(BaseTensorSpace):
 
     Vector fields have dim components per point, stored as n1 * dim coefficients.
     """
+
+    element = VectorField
+
+    @property
+    def degree(self) -> int:
+        return 1
 
     @property
     def component_dim(self) -> int:
@@ -33,8 +35,3 @@ class VectorFieldSpace(BaseTensorSpace):
         Pointwise carré du champ components for vector fields, Γ(dxᵢ, dxⱼ).
         """
         return fields.gamma_coords
-
-    def wrap(self, coeffs: "np.ndarray") -> "VectorField":
-        from .vector_field import VectorField
-
-        return VectorField(self, coeffs)

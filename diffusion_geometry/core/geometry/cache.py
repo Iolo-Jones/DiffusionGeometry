@@ -4,10 +4,7 @@ from inspect import signature
 import numpy as np
 
 from diffusion_geometry import operators
-from diffusion_geometry._array import namespace
 from diffusion_geometry.core import ImmersedMarkovTriple, compound_matrix
-
-from .geometry_engine import GeometryEngine
 
 
 def cache_by_degree(method):
@@ -32,20 +29,19 @@ def cache_by_degree(method):
     return cached
 
 
-class DiffusionGeometryCache(GeometryEngine):
+class DiffusionGeometryCache:
     """
-    Cache engine for computing and caching Diffusion Geometry tensors,
+    Fields of a Markov triple, computed on demand and kept for the next operator,
     at all n points or only at the given rows.
     """
 
-    def __init__(self, data: ImmersedMarkovTriple, xp=None, rows=None):
-        super().__init__(xp=namespace(data.function_basis) if xp is None else xp)
-        self.triple = data
+    def __init__(self, triple: ImmersedMarkovTriple, rows=None):
+        self.triple = triple
         self.rows = rows
 
     def at(self, rows) -> "DiffusionGeometryCache":
-        """The same fields at some of the points, computed on demand."""
-        return DiffusionGeometryCache(self.triple, self.xp, rows)
+        """The same fields at some of the points. Regularised fields need all points."""
+        return DiffusionGeometryCache(self.triple, rows)
 
     @property
     def measure(self) -> np.ndarray:
@@ -101,7 +97,7 @@ class DiffusionGeometryCache(GeometryEngine):
     def gamma_coords_regularised(self) -> np.ndarray:
         """
         Compute the regularised carré du champ tensor of immersion_coords functions.
-        Gamma(x_i, x_j)
+        Γ(x_i, x_j)
 
         WARNING: this will lose positive semi-definiteness and so should not be used
         as a metric! Only for passing to an iterated carré du champ computation.
@@ -133,7 +129,7 @@ class DiffusionGeometryCache(GeometryEngine):
         """
         Carré du champ tensor of immersion_coords functions
         and ambient coordinates.
-        Gamma(x_i, x_j)
+        Γ(x_i, x_j)
 
         Returns:
         --------
@@ -142,10 +138,7 @@ class DiffusionGeometryCache(GeometryEngine):
         """
         if self.triple.data_matrix is None:
             return self.gamma_coords
-        else:
-            return self.triple.cdc(
-                self.triple.data_matrix, self.triple.immersion_coords
-            )
+        return self.triple.cdc(self.triple.data_matrix, self.triple.immersion_coords, self.rows)
 
     @cache_by_degree
     def gamma_coords_compound(self, k: int) -> np.ndarray:
@@ -166,7 +159,7 @@ class DiffusionGeometryCache(GeometryEngine):
     @cached_property
     def hessian_functions(self) -> np.ndarray:
         """
-        Hessian matrix tensor H(phi_k)(x_i, x_j).
+        Hessian matrix tensor H(φ_k)(x_i, x_j).
         Regularised.
         """
         hess = operators.hessian_functions(

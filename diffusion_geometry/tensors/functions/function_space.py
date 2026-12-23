@@ -7,33 +7,34 @@ The space of scalar functions.
 from __future__ import annotations
 
 from functools import cached_property
-from typing import TYPE_CHECKING
 
 import numpy as np
-from diffusion_geometry._array import integrate, ones
+
+from diffusion_geometry._array import integrate, ones, pinv
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
 from .function import Function
-
-if TYPE_CHECKING:
-    from .function import Function
 
 
 class FunctionSpace(BaseTensorSpace):
     """
     Space of scalar functions A (or L²(M, μ)).
 
-    Functions f: M → ℝ have coefficient dimension n0.
-
     Functions have coefficient dimension n0 (the number of function basis elements),
     which may differ from n1 used by higher-order tensors.
     """
+
+    element = Function
 
     # -------------------------------------------------------------------------
     # Properties
     # -------------------------------------------------------------------------
 
-    @cached_property
+    @property
+    def degree(self) -> int:
+        return 0
+
+    @property
     def dim(self) -> int:
         """Number of coefficients n_function_basis for the function space."""
         return self.dg.n_function_basis
@@ -53,54 +54,18 @@ class FunctionSpace(BaseTensorSpace):
     # -------------------------------------------------------------------------
 
     def metric_apply(self, a_coeffs: np.ndarray, b_coeffs: np.ndarray) -> np.ndarray:
-        """
-        Pointwise inner product for functions is just product.
-        Returns coefficients of the product function.
-        """
-        f = self.wrap(a_coeffs)
-        g = self.wrap(b_coeffs)
+        """Pointwise inner product of functions, the values of f g at each point."""
+        f, g = self.wrap(a_coeffs), self.wrap(b_coeffs)
         return f.to_pointwise_basis() * g.to_pointwise_basis()
 
     @cached_property
     def gram(self) -> np.ndarray:
-        """
-        Gram matrix.
-
-        Returns
-        -------
-        (n0, n0) array
-            Gram matrix.
-        """
-        return integrate(
-            "p,pi,pI->iI",
-            self.dg.triple.measure,
-            self.dg.function_basis,
-            self.dg.function_basis,
-        )
+        """Gram matrix ⟨φ_i, φ_I⟩ = ∫ φ_i φ_I dμ. Shape: [n0, n0]"""
+        u = self.dg.function_basis
+        return integrate("p,pi,pI->iI", self.dg.measure, u, u)
 
     @cached_property
-    def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:
-        """Eigenvalues and eigenvectors of the Gram matrix."""
-        if self._is_orthonormal:
-            # Shortcut for orthonormal function bases.
-            evals = np.ones(self.dg.n_function_basis)
-            evecs = np.eye(self.dg.n_function_basis)
-            return evals, evecs
-        return super()._gram_spectrum
-
-    @cached_property
-    def gram_inv(self) -> np.ndarray:
-        """Moore-Penrose pseudoinverse of the Gram matrix."""
-        if self._is_orthonormal:
-            # Shortcut for orthonormal function bases.
-            return np.eye(self.dg.n_function_basis)
-        return super().gram_inv
-
-    # -------------------------------------------------------------------------
-    # Construction
-    # -------------------------------------------------------------------------
-
-    def wrap(self, coeffs: np.ndarray) -> "Function":
-        from .function import Function
-
-        return Function(self, coeffs)
+    def coefficient_gram_inv(self) -> np.ndarray:
+        """Pseudo-inverse of the Gram matrix of the first n1 functions. Shape: [n1, n1]"""
+        n1 = self.dg.n_coefficients
+        return pinv(self.gram[:n1, :n1], self.dg.rcond)

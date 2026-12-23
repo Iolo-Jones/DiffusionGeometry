@@ -3,10 +3,10 @@
 from functools import cached_property
 
 import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry._array import (
     asarray,
+    contract,
     eigh,
     find_sorted,
     index_sum,

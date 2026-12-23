@@ -8,17 +8,11 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry import operators
+from diffusion_geometry._array import contract
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 from diffusion_geometry.utils.basis_utils import symmetrise_tensor_coeffs
-from diffusion_geometry.utils.batch_utils import _infer_batch_shape
-
-# from diffusion_geometry.src.basis_utils import symmetrise_tensor_coeffs
-
-# from .base import Tensor, _infer_batch_shape, _from_pointwise_basis
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
@@ -34,43 +28,13 @@ class Tensor02(Tensor):
     (0,2)-tensors are represented as linear combinations of the basis {φ_i dx_j ⊗ dx_k}.
     """
 
-    def __init__(self, space: "Tensor02Space", coeffs: np.ndarray):
-        from .tensor02_space import Tensor02Space
-
-        if not isinstance(space, Tensor02Space):
-            raise TypeError(
-                "Tensor02 requires a Tensor02Space; " f"got {type(space).__name__}."
-            )
-
-        dg = space.dg
-        expected_size = dg.n_coefficients * dg.dim * dg.dim
-        coeffs_arr, batch_shape = _infer_batch_shape(
-            coeffs, (expected_size,), name="Tensor02"
-        )
-        super().__init__(space, coeffs_arr, rank=2, batch_shape=batch_shape)
-
-    def __repr__(self):
-        return (
-            f"Tensor02(space={self.space!r}, shape={self.shape}, batch_shape={self.batch_shape}, "
-            f"dg.n={self.dg.n}, dg.dim={self.dg.dim})"
-        )
-
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
 
-    @classmethod
-    def from_coeffs(cls, coeffs: np.ndarray, dg: "DiffusionGeometry") -> "Tensor02":
-        """Create a (0,2)-tensor from coefficients."""
-        return dg.tensor02_space.wrap(coeffs)
-
-    @classmethod
-    def from_pointwise_basis(
-        cls, data: np.ndarray, dg: "DiffusionGeometry"
-    ) -> "Tensor02":
-        """Construct a (0,2)-tensor from pointwise data."""
-        coeffs = _from_pointwise_basis(data, dg.tensor02_space)
-        return cls(dg.tensor02_space, coeffs)
+    @staticmethod
+    def _space_on(dg: "DiffusionGeometry") -> "Tensor02Space":
+        return dg.tensor02_space
 
     # -------------------------------------------------------------------------
     # Ambient space action
@@ -89,18 +53,13 @@ class Tensor02(Tensor):
             not self.batch_shape
         ), "to_ambient only supports unbatched Tensor02 objects."
 
-        # Get tensor data in pointwise components
         # TODO: this is not correct - use ambient coords
         data = self.to_pointwise_basis().reshape(self.dg.n, self.dg.dim, self.dg.dim)
-        data = self.to_pointwise_basis().reshape(self.dg.n, self.dg.dim, self.dg.dim)
-        gamma = self.dg.triple.cdc(self.dg.immersion_coords, self.dg.immersion_coords)
-        gamma = self.dg._regularise(gamma)
+        gamma = self.dg.cache.gamma_coords_regularised
 
-        # Raise both covariant indices: T_{ij} -> γ^{αi} γ^{βj} T_{ij}
+        # Raise both covariant indices: T_ij ↦ Γ(x_a, x_i) Γ(x_b, x_j) T_ij
         # Shape: (n, d, d), (n, d, d), (n, d, d) -> (n, d, d)
-        ambient = contract("nai,nbj,nij->nab", gamma, gamma, data)
-
-        return ambient
+        return contract("pai,pbj,pij->pab", gamma, gamma, data)
 
     # -------------------------------------------------------------------------
     # Action
@@ -170,39 +129,22 @@ class Tensor02(Tensor):
         Return the operator form α^{op}: 𝔛(M) → 𝔛(M), defined by
             ⟨α^{op}(X), Y⟩ = ∫ α(X, Y) dμ.
 
-        The weak matrix entries follow
-            α^{op,weak}_{i j, I J}
-            = Σ_{p,a,b,c} α_{a b c} U_{p a} U_{p i} U_{p I}
-                             Γ_p(b, j) Γ_p(c, J) μ_p
-        where
-            - (a,b,c) index α coefficients over basis φ_a dx_b⊗dx_c
-            - (i,j) index the first vector field φ_i ∇x_j
-            - (I,J) index the second vector field φ_I ∇x_J
+        For α = ∑ α_{abc} φ_a dx_b ⊗ dx_c, the weak matrix has the entries
+            ⟨α^{op}(φ_i ∇x_j), φ_I ∇x_J⟩ = ∫ ∑ α_{abc} φ_a φ_i φ_I Γ(x_b, x_j) Γ(x_c, x_J) dμ
+        in row (I, J) and column (i, j).
         """
         assert (
             not self.batch_shape
-        ), "to_operator only supports unbatched Tensor02 objects."
+        ), "Only single (0,2)-tensors have an operator."
 
         dg = self.dg
         n1, d = dg.n_coefficients, dg.dim
-
-        # α coefficients as (a,b,c) ≡ (n1, d, d)
-        alpha = self.coeffs.reshape(n1, d, d)
-
-        # Backend components
-        U = dg.function_basis[:, :n1]  # (p,a)
-        Gamma = self.dg.cache.gamma_coords  # (p,b,j)
-        mu = dg.measure  # (p,)
-
-        # Compute weak 4-tensor:
-        # Shape: (n1, d, d), (p, n1), (p, n1), (p, n1), (p, d, d), (p, d, d), (p) -> (n1, n1, d, d)
-        W4 = contract(
-            "abc,pi,pj,pa,pJb,pIc,p -> iIjJ", alpha, U, U, U, Gamma, Gamma, mu
-        )
-
-        # Reshape to (n1*d, n1*d)
-        weak_matrix = W4.reshape(n1 * d, n1 * d)
-
+        basis, gamma = dg.function_basis[:, :n1], dg.cache.gamma_coords
+        # p: point index, i, j: input vector field, I, J: output vector field
+        weak_matrix = contract(
+            "abc,pI,pi,pa,pbj,pcJ,p->IJij",
+            self.coeffs.reshape(n1, d, d), basis, basis, basis, gamma, gamma, dg.measure,
+        ).reshape(n1 * d, n1 * d)
         return operators.LinearOperator(
             domain=dg.vector_field_space,
             codomain=dg.vector_field_space,
@@ -215,9 +157,7 @@ class Tensor02(Tensor):
 
     def symmetrise(self) -> "Tensor02Sym":
         """Return the symmetric part of this (0,2)-tensor."""
-        coeffs_sym = symmetrise_tensor_coeffs(
-            self.coeffs, self.dg.n_coefficients, self.dg.dim
-        )
+        coeffs_sym = symmetrise_tensor_coeffs(self.coeffs, self.dg.dim)
         return self.dg.tensor02sym_space.wrap(coeffs_sym)
 
     # -------------------------------------------------------------------------

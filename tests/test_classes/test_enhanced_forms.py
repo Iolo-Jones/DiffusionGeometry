@@ -19,8 +19,7 @@ def test_enhanced_form_creation(setup_geom):
     assert func0.coeffs.shape == (dg.n_function_basis,)
     if dg.dim >= 1:
         coeffs_flat = np.random.rand(dg.n_coefficients * dg.dim)
-        with pytest.raises(AssertionError):
-            Form(dg.form_space(1), coeffs_flat, degree=0)
+        assert Form(dg.form_space(1), coeffs_flat).degree == 1
     func_from_factory = dg.form(np.random.rand(dg.n), degree=0)
     assert isinstance(func_from_factory, Function)
 
@@ -127,12 +126,9 @@ def test_form_error_handling():
     )
 
     # Test invalid degree
-    coeffs_valid = np.random.rand(dg.n_coefficients * dg.dim)
-    with pytest.raises(AssertionError):
-        Form(dg.form_space(1), coeffs_valid, degree=-1)
-
-    with pytest.raises(AssertionError):
-        Form(dg.form_space(1), coeffs_valid, degree=dg.dim + 1)
+    for degree in (-1, dg.dim + 1):
+        with pytest.raises(AssertionError):
+            dg.form_space(degree)
 
     # Test invalid coefficient shape
     with pytest.raises(AssertionError):

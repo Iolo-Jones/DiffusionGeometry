@@ -3,7 +3,6 @@ from .core import (
     DiffusionGeometryCache,
     MarkovTriple,
     ImmersedMarkovTriple,
-    SymmetricKernelConstructor,
 )
 from .tensors import (
     Function,
@@ -30,7 +29,6 @@ __all__ = [
     "DiffusionGeometryCache",
     "MarkovTriple",
     "ImmersedMarkovTriple",
-    "SymmetricKernelConstructor",
     "Function",
     "VectorField",
     "Form",

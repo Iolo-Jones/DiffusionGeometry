@@ -13,7 +13,7 @@ def test_path_weak_fit_and_shifted_spectrum(measure, expected, mean):
     edges = np.array([[0, 1, 1, 2], [1, 0, 2, 1]])
     dg = DiffusionGeometry.from_edges(edges, measure=measure)
     op = dg.laplacian(0)
-    values, modes = op.spectrum(method="shift_invert", shift=.2)
+    values, modes = op.shifted_resolvent(shift=.2).spectrum(3)
     np.testing.assert_allclose(values, expected, atol=1e-12)
     np.testing.assert_allclose(values, op.spectrum(eigvals_only=True), atol=1e-12)
     signal = np.array([0., 3., 0.])

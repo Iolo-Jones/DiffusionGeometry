@@ -1,15 +1,13 @@
-# from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
-import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry._array import (
     arange,
     asarray,
+    contract,
     index_sum,
     indices,
-    is_torch,
     map_blocks,
     map_rows,
+    matmul,
     namespace,
     ones,
     repeat,
@@ -73,7 +71,7 @@ def carre_du_champ_knn(
         diff_f = _increments(f_flat, weights, nbrs, p, use_mean_centres)
         diff_h = diff_f if f is h else _increments(h_flat, weights, nbrs, p, use_mean_centres)
         # ∑_k w_{pk} (f_k - \bar{f}_p)(h_k - \bar{h}_p), as one matrix product per point.
-        cov = diff_f.swapaxes(1, 2) @ (weights[:, :, None] * diff_h)
+        cov = matmul(diff_f.swapaxes(1, 2), weights[:, :, None] * diff_h)
         return cov / (2 if bandwidths is None else 2 * bandwidths[p, None, None])
 
     # Only one block of points holds its neighbours' values at a time.
@@ -86,7 +84,7 @@ def carre_du_champ_knn(
 def _increments(values, weights, nbrs, rows, use_mean_centres):
     """Neighbour values minus the local mean, or the value at the point itself. [rows, k, f]"""
     neighbours = values[nbrs]
-    centres = weights[:, None, :] @ neighbours if use_mean_centres else values[rows, None]
+    centres = matmul(weights[:, None, :], neighbours) if use_mean_centres else values[rows, None]
     return neighbours - centres
 
 
@@ -206,7 +204,7 @@ def step_pairing(f, h, rows, starts, counts, j, p, bandwidths=None, use_mean_cen
     def centres(values):
         if not use_mean_centres:
             return values[rows]
-        return index_sum((weights[:, None, :] @ values[nbrs])[:, 0], owner, n)
+        return index_sum(matmul(weights[:, None, :], values[nbrs])[:, 0], owner, n)
 
     centre_x = centres(x)
     centre_y = centre_x if x is y else centres(y)
@@ -216,7 +214,7 @@ def step_pairing(f, h, rows, starts, counts, j, p, bandwidths=None, use_mean_cen
         points = owner[block]
         dx = x[nbrs[block]] - centre_x[points, None]
         dy = dx if x is y else y[nbrs[block]] - centre_y[points, None]
-        return dx.swapaxes(1, 2) @ (weights[block][:, :, None] * dy)
+        return matmul(dx.swapaxes(1, 2), weights[block][:, :, None] * dy)
 
     width = size * (x.shape[1] + y.shape[1])
     cdc = index_sum(map_rows(products, len(owner), width, p), owner, n)

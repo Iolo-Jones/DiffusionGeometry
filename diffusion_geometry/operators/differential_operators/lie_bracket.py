@@ -1,4 +1,4 @@
-from opt_einsum import contract
+from diffusion_geometry._array import contract
 
 
 def lie_bracket_weak(u, coords, gamma_coords, measure, n_coefficients, cdc):

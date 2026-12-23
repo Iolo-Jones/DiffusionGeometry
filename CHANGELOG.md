@@ -60,6 +60,16 @@ convention.
 
 ### Renamed or changed
 
+- Python 3.10 or later is required.
+- Constructors raise a `TypeError` for options they do not know. They used to ignore
+  them, so `from_point_cloud(x, n0=100)` silently gave the default 50 functions.
+- Constructors pass on the options of each step, and choose a measure with
+  `integration_weights`. These replace `SymmetricKernelConstructor`.
+- `Form(space, coeffs)` takes its degree from the space. All tensors share this
+  constructor, and no longer have a `rank`.
+- NumPy functions such as `np.add(array, tensor)` no longer accept `where` or `out`.
+- The unused `hessian_operator`, `hessian_02_weak`, `levi_civita_11_weak` and
+  `regularise_bandlimit` are gone.
 - `compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`, and
   `cache.gamma_coords_compound(k)` returns only the determinants.
 - A custom tensor space defines `components(fields)` instead of `cdc_components`,
@@ -76,6 +86,11 @@ convention.
   connection and its curvature. `sectional_curvature` is now positive on a sphere.
 - The up-Laplacian on k-forms with k > 1 works when Γ is singular.
 - Integer function bases gave wrong Laplacians on graphs.
+- In more than 256 dimensions, derivatives of k-forms with k > 0 used the wrong
+  components or raised an error.
+- Norms conjugate complex coefficients. The pointwise norm of i f was zero.
+- The inverse of a real operator is real, even if its eigenvalues are complex.
+- Too many repeated points raise an error that explains the zero bandwidth.
 - Neighbours in more than 8 dimensions lost accuracy far from the origin.
 - Bandlimiting projects with the chosen weights, even when basis functions overlap.
 
@@ -134,16 +149,26 @@ manifold. With 1000 points and 100 functions, the median error of the Gaussian c
 When two basis functions nearly agree, a small change in the readings can change
 the fitted coefficients a lot. The default fit still discards Gram eigenvalues at or
 below 10⁻⁵. To shrink coefficients gradually instead, use
-`Function.from_pointwise_basis(values, dg, method="tikhonov", alpha=0.01)` and choose
+`Function.from_pointwise_basis(values, dg, alpha=0.01)` and choose
 the penalty on held-out data. The [comparison](benchmarks/README.md#can-the-cutoff-recognise-noise)
 shows when the cutoff helps and when it removes a useful signal.
 
 ## Lowest frequencies
 
-`laplacian.spectrum(method="shift_invert", k=5, shift=0.1)` finds the five lowest
-modes, including zero modes. The shift makes the solve stable when there are zero
-modes, and is removed from the reported eigenvalues. It pays off on large sparse
-matrices, while small dense ones solve faster directly.
+`laplacian.shifted_resolvent(shift=0.1)` factors A + 0.1 I once for a Laplacian A.
+Call the result on a field f to solve (A + 0.1 I)u = f. Its method `spectrum(5)` finds
+the five lowest modes, including zero modes, and removes the shift from their
+eigenvalues. If the weak matrix is sparse, it stays sparse. On a cycle of 3000 vertices
+this found five modes in 0.3 s, and the full spectrum took 8 s. The operators of a
+geometry are dense, so convert the weak matrix of a graph first:
+
+```python
+from scipy import sparse
+from diffusion_geometry import LinearOperator
+
+energy = sparse.csc_matrix(laplacian.weak)
+laplacian = LinearOperator(laplacian.domain, laplacian.codomain, weak_matrix=energy)
+```
 
 `laplacian.heat_flow(time=...)` is the operator that smooths a field, and
 `laplacian.harmonic_projection(tol=...)` keeps only the modes with eigenvalues near zero.

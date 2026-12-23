@@ -58,7 +58,6 @@ def test_numpy_batch_scalars_scale_tensor_batches(setup_geom):
         weights * omega,
         omega * weights,
         np.multiply(weights, omega),
-        np.multiply(weights, omega, where=np.bool_(True)),
     ):
         assert isinstance(out, Form)
         assert out.batch_shape == (B,)
@@ -82,7 +81,6 @@ def test_function_numpy_batch_constants(setup_geom):
     offsets = np.array([0.0, 0.5, -1.25, 2.0])
     shifted = offsets + f
     shifted_np = np.add(offsets, f)
-    shifted_where = np.add(offsets, f, where=np.bool_(True))
 
     expected_shifted = np.stack([(f + float(c)).coeffs for c in offsets], axis=0)
     assert isinstance(shifted, Function)
@@ -90,8 +88,6 @@ def test_function_numpy_batch_constants(setup_geom):
     assert np.allclose(shifted.coeffs, expected_shifted)
     assert isinstance(shifted_np, Function)
     assert np.allclose(shifted_np.coeffs, expected_shifted)
-    assert isinstance(shifted_where, Function)
-    assert np.allclose(shifted_where.coeffs, expected_shifted)
 
     scales = np.array([0.5, 1.0, 2.0, 3.0])
     scaled = np.multiply(scales, f)

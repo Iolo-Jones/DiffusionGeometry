@@ -13,14 +13,11 @@ def compare(measure):
     laplacian = path.laplacian(0)
     reference = laplacian.spectrum(eigvals_only=True)[:5]
     for shift in (1e-6, 0.01, 1., 100.):
-        values, _, info = laplacian.spectrum(
-            method="shift_invert", shift=shift, k=5, return_info=True
-        )
-        error = np.max(np.abs(values - reference))
-        print(measure, shift, error, np.max(info["projected_residual"]))
+        values = laplacian.shifted_resolvent(shift=shift).spectrum(5, eigvals_only=True)
+        print(measure, shift, np.max(np.abs(values - reference)))
 
 
 if __name__ == "__main__":
-    print("measure shift max_eigenvalue_error projected_residual")
+    print("measure shift max_eigenvalue_error")
     compare("uniform")
     compare("degree")

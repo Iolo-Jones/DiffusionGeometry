@@ -7,6 +7,8 @@ for coefficient array handling that are shared across all tensor types.
 
 from __future__ import annotations
 
+import operator
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -24,6 +26,11 @@ if TYPE_CHECKING:
     from .base_tensor_space import BaseTensorSpace
 
 
+def _is_function(x) -> bool:
+    """Whether x is a scalar function, which acts on tensors by multiplication."""
+    return isinstance(x, Tensor) and x.degree == 0
+
+
 class Tensor:
     """
     Base class for tensor objects.
@@ -34,28 +41,17 @@ class Tensor:
 
     __array_priority__ = 1000
 
-    def __init__(
-        self,
-        space: "BaseTensorSpace",
-        coeffs: np.ndarray,
-        rank: int | None = None,
-        *,
-        batch_shape: tuple[int, ...] | None = None,
-    ):
-        self._space = space
+    def __init__(self, space: "BaseTensorSpace", coeffs: np.ndarray):
         coeffs = asarray(coeffs, space.dg.function_basis)
-        self._coeffs = coeffs.clone() if is_torch(coeffs) else coeffs.copy()
-        self._rank = rank
-        self._batch_shape = (
-            self._coeffs.shape[:-1] if batch_shape is None else batch_shape
+        assert coeffs.shape[-1:] == (space.dim,), (
+            f"{type(self).__name__} coefficients must have trailing shape "
+            f"({space.dim},), got {tuple(coeffs.shape)}"
         )
-        self._data_cache = None
+        self._space = space
+        self._coeffs = coeffs.clone() if is_torch(coeffs) else coeffs.copy()
 
     def __repr__(self) -> str:
-        return (
-            f"{self.__class__.__name__}(space={self.space!r}, shape={self.shape}, "
-            f"batch_shape={self.batch_shape}, rank={self.rank})"
-        )
+        return f"{type(self).__name__}(space={self.space!r}, batch_shape={self.batch_shape})"
 
     # -------------------------------------------------------------------------
     # Properties
@@ -63,18 +59,13 @@ class Tensor:
 
     @property
     def coeffs(self) -> np.ndarray:
-        """Coefficients in the tensor space basis."""
+        """Coefficients in the tensor space basis. Shape: [..., space.dim]"""
         return self._coeffs
-
-    @property
-    def rank(self) -> int | None:
-        """Rank (if tensor), else None."""
-        return self._rank
 
     @property
     def batch_shape(self) -> tuple[int, ...]:
         """Batch dimensions preceding the coefficient axis."""
-        return self._batch_shape
+        return tuple(self._coeffs.shape[:-1])
 
     @property
     def shape(self) -> tuple:
@@ -82,25 +73,39 @@ class Tensor:
         return self._coeffs.shape
 
     @property
+    def space(self) -> "BaseTensorSpace":
+        """Tensor space this tensor lives in."""
+        return self._space
+
+    @property
     def dg(self) -> "DiffusionGeometry":
         """Parent DiffusionGeometry instance."""
         return self._space.dg
 
     @property
-    def space(self) -> "BaseTensorSpace":
-        """Tensor space this tensor lives in."""
-        return self._space
+    def degree(self) -> int | None:
+        """Degree k of a k-form, 0 for functions and 1 for vector fields."""
+        return self._space.degree
 
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _space_on(dg: "DiffusionGeometry") -> "BaseTensorSpace":
+        """The space of all tensors of this type on dg."""
+        raise NotImplementedError
+
     @classmethod
-    def from_pointwise_basis(
-        cls, data: np.ndarray, dg: "DiffusionGeometry"
-    ) -> np.ndarray:
-        """Construct tensor from pointwise basis data."""
-        return NotImplemented
+    def from_coeffs(cls, coeffs: np.ndarray, dg: "DiffusionGeometry") -> "Tensor":
+        """Create a tensor from coefficients of shape (..., space.dim)."""
+        return cls._space_on(dg).wrap(coeffs)
+
+    @classmethod
+    def from_pointwise_basis(cls, data: np.ndarray, dg: "DiffusionGeometry") -> "Tensor":
+        """Fit a tensor to components at each point, of shape (..., dg.n, components)."""
+        space = cls._space_on(dg)
+        return space.wrap(_from_pointwise_basis(data, space))
 
     # -------------------------------------------------------------------------
     # Indexing
@@ -109,31 +114,28 @@ class Tensor:
     def __getitem__(self, item):
         """Index into the batch dimensions while preserving tensor semantics."""
         coeffs = self._coeffs[item]
-        coeffs_arr = asarray(coeffs)
-        expected = self._coeffs.shape[-1]
-
-        if coeffs_arr.ndim == 0 or coeffs_arr.shape[-1] != expected:
+        if coeffs.ndim == 0 or coeffs.shape[-1] != self.space.dim:
             return coeffs
-
-        return self.space.wrap(coeffs_arr)
+        return self.space.wrap(coeffs)
 
     # -------------------------------------------------------------------------
     # Basis conversion
     # -------------------------------------------------------------------------
 
+    @cached_property
+    def _pointwise(self) -> np.ndarray:
+        return _to_pointwise_basis(self.coeffs, self.space)
+
     def to_pointwise_basis(self) -> np.ndarray:
         """
-        Convert to the pointwise basis at each sample point.
+        Evaluate the components at each sample point.
 
-        Expects coeffs with trailing shape (dg.n_coefficients * component_dim).
-        Returns data with last dim (dg.n * component_dim).
-
-        This will work for all tensor types with num_components > 0, so not for functions
-        (0-tensors with num_components = 0). It is overridden in the Function class.
+        Returns
+        -------
+        ndarray, shape (..., dg.n * components)
+            All components at the first point, then at the second, and so on.
         """
-        if self._data_cache is None:
-            self._data_cache = _to_pointwise_basis(self.coeffs, self.space)
-        return self._data_cache
+        return self._pointwise
 
     # -------------------------------------------------------------------------
     # Complex accessors
@@ -156,8 +158,8 @@ class Tensor:
     # -------------------------------------------------------------------------
 
     def to_ambient(self) -> np.ndarray:
-        """Convert to ambient polyvector representation."""
-        return NotImplemented
+        """Raise the indices with Γ, to act on functions of the ambient coordinates."""
+        raise NotImplementedError
 
     # -------------------------------------------------------------------------
     # Arithmetic
@@ -185,7 +187,7 @@ class Tensor:
 
         Raises
         ------
-        ValueError
+        AssertionError
             If operands belong to different DiffusionGeometry instances or have mismatching shapes.
         """
         if not isinstance(other, Tensor):
@@ -205,58 +207,25 @@ class Tensor:
 
         return True
 
-    def _broadcast_batch_scalars(
-        self, other
-    ) -> tuple[np.ndarray, tuple[int, ...]] | None:
+    def _batch_scalars(self, other) -> np.ndarray | None:
         """
-        Return ``other`` broadcast over this tensor's batch axes when numeric.
-
-        This treats non-tensor array-likes as batch-wise scalar weights.
-        The coefficient axis is never matched against ``other``.
+        One number per batch element, with an extra axis to broadcast against
+        the coefficients. None if other is not numeric or its shape does not fit.
         """
-        if isinstance(other, Tensor):
-            return None
-
         try:
-            if is_torch(self.coeffs):
-                scalars = asarray(other, self.coeffs)
-                shape = np.broadcast_shapes(self.batch_shape, scalars.shape)
-                return scalars.expand(shape), shape
-            scalars = np.asarray(other)
-        except Exception:
+            scalars = asarray(other, self.coeffs)
+        except (TypeError, ValueError, RuntimeError):
             return None
-
-        if scalars.dtype == np.dtype("O"):
+        if not is_torch(scalars) and scalars.dtype.kind not in "fc":
             return None
-
-        if not (
-            np.issubdtype(scalars.dtype, np.number)
-            or np.issubdtype(scalars.dtype, np.bool_)
-        ):
+        if not compatible_batches(self.batch_shape, scalars.shape):
             return None
+        return scalars[..., None]
 
-        try:
-            target_batch_shape = np.broadcast_shapes(self.batch_shape, scalars.shape)
-        except ValueError:
-            return None
-
-        return np.broadcast_to(scalars, target_batch_shape), target_batch_shape
-
-    def _broadcast_coeffs_to_batch(self, batch_shape: tuple[int, ...]) -> np.ndarray:
-        """Broadcast coefficients to a target batch shape, preserving coeff axis."""
-        shape = tuple(batch_shape) + (self.coeffs.shape[-1],)
-        return namespace(self.coeffs).broadcast_to(self.coeffs, shape)
-
-    @staticmethod
-    def _ufunc_where_is_supported(where) -> bool:
-        """
-        Support only trivial where=True semantics for arithmetic ufunc dispatch.
-        """
-        if where is True:
-            return True
-        if np.isscalar(where):
-            return bool(where)
-        return False
+    def _times(self, values: np.ndarray) -> "Tensor":
+        """Multiply by one value per point, of shape (..., n), and project back."""
+        data = self.to_pointwise_basis().reshape(self.batch_shape + (self.dg.n, -1))
+        return self.space.wrap(_from_pointwise_basis(data * values[..., None], self.space))
 
     def __neg__(self):
         return self.space.wrap(-self.coeffs)
@@ -278,193 +247,52 @@ class Tensor:
         return self.__neg__().__add__(other)
 
     def __mul__(self, other):
-        """
-        Handles:
-        - Scalar multiplication: returns scaled tensor in same space.
-        - Function multiplication: returns pointwise product in same space.
-        """
+        """Multiply by a scalar, by one scalar per batch element, or pointwise by a function."""
         if np.isscalar(other):
             return self.space.wrap(other * self.coeffs)
-
-        from diffusion_geometry.tensors import Function
-
-        if isinstance(other, Function):
+        if _is_function(other):
             self._check_arithmetic_compatibility(other, require_same_space=False)
-
-            # Pointwise product
-            # self: (..., n * C) -> (..., n, C)
-            # func: (..., n) -> (..., n, 1)
-
-            c_dim = self.space.component_dim
-            n = self.dg.n
-
-            self_pw = self.to_pointwise_basis()
-            func_pw = other.to_pointwise_basis()
-
-            # Helper shapes
-            self_pw_reshaped = self_pw.reshape(self.batch_shape + (n, c_dim))
-            func_pw_reshaped = func_pw.reshape(other.batch_shape + (n, 1))
-
-            # Broadcast batch shapes if needed (numpy handles this usually)
-            product_pw = self_pw_reshaped * func_pw_reshaped
-
-            coeffs = _from_pointwise_basis(product_pw, self.space)
-            return self.space.wrap(coeffs)
-
-        batch_scalars = self._broadcast_batch_scalars(other)
-        if batch_scalars is not None:
-            scalars, target_batch_shape = batch_scalars
-            coeffs = self._broadcast_coeffs_to_batch(target_batch_shape)
-            return self.space.wrap(coeffs * scalars[..., np.newaxis])
-
-        return NotImplemented
+            return self._times(other.to_pointwise_basis())
+        scalars = self._batch_scalars(other)
+        return NotImplemented if scalars is None else self.space.wrap(self.coeffs * scalars)
 
     def __rmul__(self, other):
         return self.__mul__(other)
 
-    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
-        """
-        Delegate NumPy arithmetic ufuncs back to tensor dunder operators.
-
-        Why this method matters:
-        expressions like ``ndarray * Tensor`` are executed by NumPy's ufunc
-        system (e.g. ``np.multiply``). Without this hook, NumPy may fall back to
-        object-style elementwise behavior and produce ``dtype=object`` arrays of
-        Tensor objects instead of one correctly batched Tensor.
-
-        We intentionally support only a narrow subset of ufunc behavior so the
-        rules stay readable and predictable:
-        - method must be "__call__"
-        - no out= buffers
-        - where must be trivially true
-        - only basic arithmetic ufuncs used in this codebase
-        """
-        if method != "__call__":
-            return NotImplemented
-
-        # We do not support ufunc writes into Tensor outputs via out=.
-        out = kwargs.get("out", None)
-        if out is not None:
-            out_args = out if isinstance(out, tuple) else (out,)
-            if any(arg is not None for arg in out_args):
-                return NotImplemented
-
-        # Keep semantics simple: masked updates are out of scope here.
-        if not self._ufunc_where_is_supported(kwargs.get("where", True)):
-            return NotImplemented
-
-        if ufunc is np.negative and len(inputs) == 1:
-            operand = inputs[0]
-            if isinstance(operand, Tensor):
-                return -operand
-            return NotImplemented
-
-        if len(inputs) != 2:
-            return NotImplemented
-
-        left, right = inputs
-        dispatch = {
-            np.add: ("__add__", "__radd__"),
-            np.subtract: ("__sub__", "__rsub__"),
-            np.multiply: ("__mul__", "__rmul__"),
-            np.true_divide: ("__truediv__", "__rtruediv__"),
-            np.divide: ("__truediv__", "__rtruediv__"),
-        }
-        # Explicit map keeps supported ufuncs obvious and easy to audit.
-        methods = dispatch.get(ufunc)
-        if methods is None:
-            return NotImplemented
-
-        left_method, right_method = methods
-        if isinstance(left, Tensor):
-            result = getattr(left, left_method)(right)
-            if result is not NotImplemented:
-                return result
-
-        if isinstance(right, Tensor):
-            reverse = getattr(right, right_method, None)
-            if reverse is not None:
-                result = reverse(left)
-                if result is not NotImplemented:
-                    return result
-
-        return NotImplemented
+    def __truediv__(self, other):
+        """Divide by a scalar, by one scalar per batch element, or pointwise by a function."""
+        if np.isscalar(other):
+            return self.space.wrap(self.coeffs / other)
+        if _is_function(other):
+            self._check_arithmetic_compatibility(other, require_same_space=False)
+            values = other.to_pointwise_basis()
+            # Stay finite where the function vanishes.
+            return self._times(1 / namespace(values).where(abs(values) < 1e-12, 1e-12, values))
+        scalars = self._batch_scalars(other)
+        return NotImplemented if scalars is None else self.space.wrap(self.coeffs / scalars)
 
     def __xor__(self, other):
-        """
-        Wedge product (^).
-
-        For functions (0-forms) and scalars, this is equivalent to multiplication.
-        Subclasses (like Form) should override this for higher-degree forms.
-        """
-        if np.isscalar(other):
+        """The wedge product with a function or scalar is multiplication."""
+        if np.isscalar(other) or _is_function(other):
             return self * other
-
-        from diffusion_geometry.tensors import Function
-
-        if isinstance(other, Function):
-            return self * other
-
         return NotImplemented
 
     def __rxor__(self, other):
+        return Tensor.__xor__(self, other)
+
+    def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         """
-        Reverse wedge product ∧.
+        NumPy evaluates array * tensor as np.multiply(array, tensor). Pass such
+        calls on to our operators, so that they return one batched tensor.
         """
-        if np.isscalar(other):
-            return other * self
-
-        from diffusion_geometry.tensors import Function
-
-        if isinstance(other, Function):
-            return other * self
-
-        return NotImplemented
-
-    def __truediv__(self, other):
-        """
-        Handles:
-        - Scalar division.
-        - Function division (pointwise with safe inverse).
-        """
-        if np.isscalar(other):
-            return self.space.wrap(self.coeffs / other)
-
-        from diffusion_geometry.tensors import Function
-
-        if isinstance(other, Function):
-            self._check_arithmetic_compatibility(other, require_same_space=False)
-
-            # Pointwise division
-            # self: (..., n * C) -> (..., n, C)
-            # func: (..., n) -> (..., n, 1)
-            c_dim = self.space.component_dim
-            n = self.dg.n
-
-            self_pw = self.to_pointwise_basis()
-            func_pw = other.to_pointwise_basis()
-
-            # Safe division: apply standard epsilon regularization
-            eps = 1e-12
-            denom_safe = namespace(func_pw).where(abs(func_pw) < eps, eps, func_pw)
-
-            # Reshape for broadcasting
-            self_pw_reshaped = self_pw.reshape(self.batch_shape + (n, c_dim))
-            # func_pw is (..., n*1) from to_pointwise_basis for functions
-            func_pw_reshaped = denom_safe.reshape(other.batch_shape + (n, 1))
-
-            quotient_pw = self_pw_reshaped / func_pw_reshaped
-
-            coeffs = _from_pointwise_basis(quotient_pw, self.space)
-            return self.space.wrap(coeffs)
-
-        batch_scalars = self._broadcast_batch_scalars(other)
-        if batch_scalars is not None:
-            scalars, target_batch_shape = batch_scalars
-            coeffs = self._broadcast_coeffs_to_batch(target_batch_shape)
-            return self.space.wrap(coeffs / scalars[..., np.newaxis])
-
-        return NotImplemented
+        name = {np.add: "add", np.subtract: "sub", np.multiply: "mul", np.divide: "truediv"}.get(ufunc)
+        if name is None or method != "__call__" or kwargs:
+            return NotImplemented
+        left, right = inputs
+        if isinstance(left, Tensor):
+            return getattr(operator, name)(left, right)
+        reflected = getattr(right, f"__r{name}__", None)
+        return NotImplemented if reflected is None else reflected(left)
 
     # -------------------------------------------------------------------------
     # Global and pointwise norms

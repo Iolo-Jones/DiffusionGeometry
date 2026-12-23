@@ -26,7 +26,7 @@ for step in range(3):
     dg = DiffusionGeometry.from_point_cloud(
         x, knn_kernel=256, fixed_bandwidth=0.5, function_basis=basis
     )
-    f = Function.from_pointwise_basis(observations, dg, method="tikhonov", alpha=0.01)
+    f = Function.from_pointwise_basis(observations, dg, alpha=0.01)
     c = f.coeffs
     loss = c @ dg.laplacian(0).weak @ c
     loss.backward()
@@ -52,18 +52,17 @@ once outside the loop. Each new function fit can then reuse its Gram inverse.
 If the objective only needs the energy of one observed signal, it is
 cheaper to skip the fit and the weak matrix entirely. For example,
 `dg.measure @ dg.triple.cdc(signal, signal)` pairs the increments of a
-length-n signal directly. Pass `n_function_basis=1` when building a point
-cloud just for this calculation. The constant trial needs no eigensolve.
+length-n signal directly. Pass `function_basis=torch.ones_like(x[:, :1])` when
+building a point cloud just for this calculation, which avoids the eigenproblem.
 
 ## Where the work goes
 
-- The exact neighbour search uses a tree on the CPU for data on the CPU, and
-  for at least 10,000 points in up to 4 dimensions on the GPU. Otherwise the
-  GPU compares all pairs in row blocks. This takes quadratic time and a
-  temporary distance table of at most about 64 MiB by default. Set
-  `knn_block_size` in query rows to tune it. Pass precomputed
-  neighbours and differentiable distances to `from_knn_graph` to reuse a
-  graph or use another search engine.
+- The neighbour search is exact, and picks the fastest method for the data. Data on
+  the CPU uses a tree, or compares all pairs in more than 8 dimensions. Data on
+  the GPU compares all pairs in blocks. From 50,000 points on, it uses the tree in up
+  to 4 dimensions, and [KeOps](#optional-keops-neighbour-search) in more. Pass precomputed
+  neighbours and differentiable distances to `from_knn_graph` to reuse a graph or
+  use another search engine.
 - Gradients follow the selected distances. Neighbour identities and the
   interval picked by automatic bandwidth tuning are discrete. A fixed
   bandwidth can itself be a scalar tensor with gradients.
@@ -98,8 +97,7 @@ cloud just for this calculation. The constant trial needs no eigensolve.
   sparse tensor and optional `rows`. Torch sparse support varies
   by device and release, particularly backward through sparse products.
 - Direct spectra, heat flow and shifted solves act on dense retained trial
-  spaces. On torch, requesting a subset of modes slices a dense spectrum.
-  The SciPy backend also offers iterative shift-invert.
+  spaces.
 
 Run `python -m pytest -q tests/test_torch.py` for numerical comparisons
 and gradient checks. CUDA cases run when available. Run
@@ -107,25 +105,15 @@ and gradient checks. CUDA cases run when available. Run
 
 ## Optional KeOps neighbour search
 
-Install `python -m pip install -e '.[keops]'` with a C++ compiler and,
-for GPU execution, a compatible CUDA toolkit. Select the search explicitly
-on a CPU or CUDA point cloud. If the first GPU call reports
-`cannot find -lnvrtc`, add the toolkit to the compiler paths, for example
+Install `python -m pip install -e '.[keops]'` with a C++ compiler and a compatible
+CUDA toolkit. The neighbour search on a GPU then uses KeOps for k neighbours of at least
+50,000 points in d > 4 dimensions, if d + 2k ≤ 128. If it warns that KeOps does not work
+and reports `cannot find -lnvrtc`, add the toolkit to the compiler paths, for example
 `LIBRARY_PATH=/usr/local/cuda/lib64 CPATH=/usr/local/cuda/include`.
 
-```python
-dg = DiffusionGeometry.from_point_cloud(
-    x, knn_kernel=16, knn_backend="keops", fixed_bandwidth=0.5, function_basis=basis
-)
-```
-
-KeOps reduces squared distances to the nearest indices as it computes
-them. It avoids a full distance table and the Python query-block loop.
-Torch then evaluates the selected distances so gradients reach the original
-points. Ties can produce different neighbours. The search still evaluates
-all pairs. For a fixed graph, reuse its indices instead of repeating search.
-
-The first call can compile a kernel. Use `python -m benchmarks.keops_neighbours`
-to measure the first call and subsequent calls separately. The native search
-remains the default. KeOps is worth choosing on a GPU for tens of thousands of
-points or more in over four dimensions. `knn_block_size` controls only native search.
+KeOps still compares all pairs, but reduces the distances to the nearest indices as it
+computes them, so it never stores a distance table. Torch then evaluates the selected
+distances so gradients reach the original points. Tied distances can give different
+neighbours. The very first call compiles for about 20 seconds, and KeOps keeps the
+result on disk. The [benchmark](benchmarks/README.md#when-does-keops-help)
+explains the threshold.

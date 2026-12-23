@@ -1,3 +1,5 @@
+"""Markov triples (M, μ, Γ), which hold all the data that diffusion geometry needs."""
+
 from typing import Callable, Optional
 
 import numpy as np
@@ -5,16 +7,22 @@ import numpy as np
 
 class MarkovTriple:
     """
-    Data container for a Markov triple (M, μ, Γ) in coefficient form.
+    A Markov triple (M, μ, Γ) on n sample points.
 
-    This object stores:
-    - coefficient functions {φ_i} sampled at n points,
-    - a discrete measure μ on those points,
-    - a carré du champ callback Γ(f, h) acting on pointwise function values.
-
-    Shape notation:
-    - n: number of sampled points.
-    - n0: number of basis functions (n_function_basis).
+    Parameters
+    ----------
+    function_basis : array
+        Values of the trial functions φ_i, one per column.
+        Shape: [n, n0]
+    measure : array
+        Integration weights μ of the points.
+        Shape: [n]
+    carre_du_champ : callable
+        Γ(f, h) for arrays f and h with the points on their first axis. It pairs
+        every component of f with every component of h. An optional argument
+        rows restricts the output to those points, for integrals over many points.
+    regularise : callable, optional
+        Smooths an array of pointwise values, and keeps its shape.
     """
 
     def __init__(
@@ -24,21 +32,6 @@ class MarkovTriple:
         carre_du_champ: Callable[[np.ndarray, np.ndarray], np.ndarray],
         regularise: Optional[Callable[[np.ndarray], np.ndarray]] = None,
     ):
-        """
-        Initialise a Markov triple.
-
-        Args:
-            function_basis: Array of shape (n, n0) with columns equal to
-                coefficient functions φ_i evaluated at sample points.
-            measure: Array of shape (n,) containing pointwise integration
-                weights / stationary measure values.
-            carre_du_champ: Callable implementing Γ(f, h) for arrays f
-                and h with leading point axis n. Pairs every component of f
-                with each component of h. An optional argument rows restricts
-                the output to those points, for integrals over many points.
-            regularise: Optional callable that maps an input array to a
-                regularised array of the same shape.
-        """
         self.function_basis = function_basis
         self.measure = measure
         self._cdc = carre_du_champ
@@ -49,45 +42,44 @@ class MarkovTriple:
         """
         Evaluate the carré du champ Γ(f, h).
 
-        Args:
-            f: Array with leading shape (n, ...).
-            h: Array with leading shape (n, ...).
-            rows: Indices of the points at which to evaluate Γ, by default all.
+        Parameters
+        ----------
+        f, h : array
+            Shapes: [n, *F] and [n, *H]
+        rows : array, optional
+            Indices of the points at which to evaluate Γ, by default all.
 
-        Returns:
-            For shapes (n, *F) and (n, *H), the result has shape (rows, *F, *H).
+        Returns
+        -------
+        gamma : array
+            Shape: [rows, *F, *H]
         """
         return self._cdc(f, h) if rows is None else self._cdc(f, h, rows=rows)
 
     def regularise(self, x: np.ndarray) -> np.ndarray:
-        """
-        Apply the optional regularisation map.
-
-        Args:
-            x: Input array of arbitrary shape.
-
-        Returns:
-            If no regulariser is set, returns x unchanged. Otherwise returns
-            regularise(x), typically with the same shape as x.
-        """
-        if self._regularise is None:
-            return x
-        return self._regularise(x)
+        """Smooth pointwise values x, or return them unchanged without a regulariser."""
+        return x if self._regularise is None else self._regularise(x)
 
 
 class ImmersedMarkovTriple(MarkovTriple):
     """
-    Markov triple with an immersion into Euclidean ambient coordinates.
+    A Markov triple with coordinates x : M → ℝᵈ.
 
-    In addition to :class:`MarkovTriple`, this class stores coordinates
-    x : M → R^d. These immersion coordinates are required to generate the
-    tensor algebra as an A-module via coordinate differentials and their
-    tensor products over the function algebra A.
+    The differentials dx_j of the coordinates generate the tensors on M as
+    modules over the functions.
 
-    Shape notation:
-    - n: number of sampled points.
-    - n0: number of function basis elements.
-    - d: ambient coordinate dimension.
+    Parameters
+    ----------
+    function_basis, measure, carre_du_champ, regularise
+        As in MarkovTriple.
+    immersion_coords : array
+        Coordinates x of the points.
+        Shape: [n, d]
+    data_matrix : array, optional
+        Original data at the same points, with any number of features.
+        Shape: [n, p]
+    energy : callable, optional
+        Direct computation of ∫ Γ(φ_i, φ_j) dμ from the basis and the measure.
     """
 
     def __init__(
@@ -100,28 +92,8 @@ class ImmersedMarkovTriple(MarkovTriple):
         regularise: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         energy: Optional[Callable] = None,
     ):
-        """
-        Initialise an immersed Markov triple.
-
-        Args:
-            function_basis: Array of shape (n, n0).
-            measure: Array of shape (n,).
-            carre_du_champ: Carré du champ callable as in :class:`MarkovTriple`.
-            immersion_coords: Ambient coordinates of shape (n, d) used as
-                the immersion / embedding; required to generate the tensor
-                algebra as an A-module.
-            energy: Optional direct computation of ∫ Γ(φᵢ, φⱼ) dμ from basis and measure.
-            data_matrix: Optional raw data matrix associated with the same
-                points, typically shape (n, p) for some feature dimension p.
-            regularise: Optional regularisation callable passed to the base class.
-        """
-        super().__init__(
-            function_basis=function_basis,
-            measure=measure,
-            carre_du_champ=carre_du_champ,
-            regularise=regularise,
-        )
+        super().__init__(function_basis, measure, carre_du_champ, regularise)
         self.immersion_coords = immersion_coords
         self.data_matrix = data_matrix
         self.energy = energy
-        self.dim = self.immersion_coords.shape[1]
+        self.dim = immersion_coords.shape[1]

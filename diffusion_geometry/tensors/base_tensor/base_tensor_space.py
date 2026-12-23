@@ -11,15 +11,16 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
-from diffusion_geometry._array import eigh, eye, is_torch, namespace, on_cpu
+from diffusion_geometry._array import eigh, eye, is_torch, namespace, pinv, zeros
 
 from .metric_gram import gram
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
     from diffusion_geometry.tensors.direct_sum import DirectSumSpace
+
+    from .base_tensor import Tensor
 
 
 class BaseTensorSpace:
@@ -32,8 +33,11 @@ class BaseTensorSpace:
     The space is represented by a basis {φ_i ⊗ e_j} where {φ_i} are
     coefficient functions and {e_j} are local basis sections.
 
-    Subclasses include FunctionSpace, VectorFieldSpace, etc.
+    Subclasses include FunctionSpace, VectorFieldSpace, etc. Each defines its
+    number of components, their metric Γ and the class of its elements.
     """
+
+    element: type["Tensor"]
 
     def __init__(self, dg: "DiffusionGeometry") -> None:
         self.dg = dg
@@ -43,25 +47,15 @@ class BaseTensorSpace:
 
     def __eq__(self, other: object) -> bool:
         """Spaces are equal when type, geometry, and degree (if any) match."""
-        if self is other:
-            return True
-        if not isinstance(other, BaseTensorSpace):
-            return NotImplemented
         if type(self) is not type(other):
             return False
-        if self.dg != other.dg:
-            return False
-        if self.degree is None:
-            return True
-        return self.degree == other.degree
+        return self.dg == other.dg and self.degree == other.degree
 
     def __hash__(self) -> int:
         return hash((type(self), self.dg, self.degree))
 
     def __contains__(self, item) -> bool:
-        if hasattr(item, "space"):
-            return item.space == self
-        return False
+        return getattr(item, "space", None) == self
 
     # -------------------------------------------------------------------------
     # Properties
@@ -69,7 +63,7 @@ class BaseTensorSpace:
 
     @property
     def degree(self) -> int | None:
-        """Differential degree for forms (``None`` otherwise)."""
+        """Degree k of k-forms, 0 for functions and 1 for vector fields (else ``None``)."""
         return None
 
     def components(self, fields) -> np.ndarray:
@@ -176,16 +170,6 @@ class BaseTensorSpace:
         )
 
     @cached_property
-    def _is_orthonormal(self) -> bool:
-        """Check if the Gram matrix is approximately the identity matrix."""
-        gram = self.gram
-        if is_torch(gram):
-            # Comparing to identity would synchronise the GPU. A trainable
-            # basis also needs the derivative of the Gram inverse.
-            return False
-        return np.allclose(gram, eye(len(gram), gram), atol=1e-12, rtol=1e-12)
-
-    @cached_property
     def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:
         """Eigenvalues and eigenvectors of the Gram matrix with spectral cutoff."""
         evals, evecs = eigh(self.gram)
@@ -195,12 +179,7 @@ class BaseTensorSpace:
     @cached_property
     def gram_inv(self) -> np.ndarray:
         """Moore-Penrose pseudoinverse of the Gram matrix with spectral cutoff."""
-        if is_torch(self.gram):
-            pinv = namespace(self.gram).linalg.pinv
-            return on_cpu(pinv, self.gram, atol=self.dg.rcond, rtol=0., hermitian=True)
-        evals, evecs = self._gram_spectrum
-        # Shape: (N, K), (K, N) -> (N, N)
-        return contract("ik,kj->ij", evecs / evals, evecs.T)
+        return pinv(self.gram, self.dg.rcond)
 
     @cached_property
     def orthonormal_basis(self) -> np.ndarray:
@@ -218,10 +197,11 @@ class BaseTensorSpace:
     # Create elements
     # -------------------------------------------------------------------------
 
-    def wrap(self, coeffs: np.ndarray):
-        raise NotImplementedError
+    def wrap(self, coeffs: np.ndarray) -> "Tensor":
+        """The tensor with these coefficients, of shape (..., dim)."""
+        return self.element(self, coeffs)
 
-    def zeros(self, shape: tuple[int, ...] = ()) -> np.ndarray:
+    def zeros(self, shape: tuple[int, ...] = ()) -> "Tensor":
         """
         Create an element with all zero coefficients.
 
@@ -235,7 +215,4 @@ class BaseTensorSpace:
         Tensor
             A tensor element of this space with zero coefficients.
         """
-        coeff_shape = shape + (self.dim,)
-        basis = self.dg.function_basis
-        coeffs = basis.new_zeros(coeff_shape) if is_torch(basis) else np.zeros(coeff_shape)
-        return self.wrap(coeffs)
+        return self.wrap(zeros(shape + (self.dim,), self.dg.function_basis))

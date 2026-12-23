@@ -20,11 +20,6 @@ cosine if we scale its basis vector down enough. The default 10⁻⁵ preserves
 the existing convention. Check column scales and compare held-out errors
 before adopting it. The script prints standard deviations too.
 
-For duplicate columns and near dependence, run
-`python -m benchmarks.gram_ablation --save inputs.npz`. This separate
-35-fit experiment uses a single sample and scales each threshold by
-the largest Gram eigenvalue.
-
 ## Should each observation count equally?
 
 Run `python -m benchmarks.measure_comparison`. Sample X = U² with U uniform
@@ -47,7 +42,7 @@ Use different masses if the population of interest differs from the sample.
 Run `python -m benchmarks.shift_comparison`. On an 80-vertex path with
 uniform and degree weights, compare the five smallest eigenvalues with
 the direct solve. For shifts 10⁻⁶, 0.01, 1 and 100, the largest absolute
-difference was below 5 × 10⁻¹³ in one run. The largest shift gave the
+difference was below 10⁻¹² in one run. The largest shift gave the
 largest error. Recovering λ from 1/(λ + θ) can lose precision when θ
 dwarfs λ. This example checks agreement, and leaves speed and optimal
 shift open. Iterative results can vary slightly between runs.
@@ -83,34 +78,41 @@ the outputs and gradients agree.
 | Integrate weighted increments directly | 26.9 |
 | Irregular edge list | 80.2 |
 
-Neighbour search took 9, 11 and 8 ms for blocks of 256, 1,024 and
-4,096 queries. Expanding squared norms is fast but loses small distances
-to rounding in float32. The search uses it only to pick candidates, measures
-those directly, and falls back to direct differences where rounding could
-change the answer.
+On a GPU, the neighbour search expands squared norms, which is fast but loses
+small distances to rounding in float32. It uses them only to pick candidates,
+measures those directly, and falls back to direct differences where rounding
+could change the answer.
 
 CUDA runs synchronise before and after each measurement and report
 additional peak tensor allocation. See the [training example](../TORCH.md).
 
 ## When does KeOps help?
 
-KeOps helps on a GPU with tens of thousands of points or more in over four
-dimensions. Elsewhere the native search is as fast or faster. These are the
-fastest of three calls after warmup, for 32 neighbours of normal float32 points,
-with PyTorch 2.10.0 on a shared NVIDIA A10 and on four threads of an Intel Xeon
-Gold 6326. The distances agreed to 2 × 10⁻⁶.
+KeOps helps on a GPU with many points, if we want few neighbours. These are times in ms
+for float32 normal points, as native / KeOps, with PyTorch 2.10.0 on an NVIDIA A10 that
+another job was using. Each is the fastest of several calls after warmup.
 
-| Device | Dimension | Points | Native | KeOps |
+| Points | d = 5 | d = 10 | d = 50 | d = 100 |
 |---|---:|---:|---:|---:|
-| CPU | 3 | 10,000 | 22 ms | 66 ms |
-| CPU | 50 | 10,000 | 124 ms | 914 ms |
-| GPU | 3 | 100,000 | 142 ms | 263 ms |
-| GPU | 10 | 10,000 | 26 ms | 20 ms |
-| GPU | 10 | 100,000 | 2,262 ms | 287 ms |
-| GPU | 50 | 50,000 | 556 ms | 206 ms |
+| 10,000 | 25 / 19 | 11 / 19 | 14 / 20 | 31 / 22 |
+| 20,000 | 58 / 41 | 62 / 38 | 99 / 51 | 106 / 102 |
+| 50,000 | 529 / 97 | 552 / 101 | 553 / 142 | 577 / 732 |
+| 100,000 | 2,296 / 207 | 2,280 / 235 | 2,325 / 639 | 2,384 / 2,645 |
 
-The first call with a fresh cache compiles for several seconds. Run
-`python -m benchmarks.keops_neighbours` with the keops extra installed to
+These have k = 32 neighbours. The native search hardly depends on k, but KeOps does. For
+50,000 points in ten dimensions the native search took 528 to 597 ms:
+
+| k | 16 | 32 | 40 | 48 | 64 | 96 |
+|---|---:|---:|---:|---:|---:|---:|
+| KeOps (ms) | 42 | 58 | 108 | 202 | 372 | 2,161 |
+
+Each query holds d coordinates, k distances and k indices, and KeOps was faster for
+50,000 points whenever d + 2k ≤ 128. In each process the first call takes about half a
+second longer, which is what KeOps saves in one search of 50,000 points. So
+`knn_graph` uses KeOps from there on. Up to four dimensions it uses a tree on the CPU
+instead, which took 0.3 s for 100,000 points in three dimensions and needs no compiler.
+
+Run `python -m benchmarks.keops_neighbours` with the keops extra installed to
 compare them on your hardware.
 
 ## How long does a Hodge spectrum take?

@@ -4,10 +4,10 @@ import math
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, reduce
 
 import numpy as np
-from opt_einsum import contract
+import opt_einsum
 from scipy import sparse
 from threadpoolctl import ThreadpoolController
 
@@ -28,10 +28,8 @@ def asarray(x, like=None):
     if is_torch(like):
         import torch
 
-        complex_input = x.is_complex() if is_torch(x) else np.iscomplexobj(x)
-        if complex_input and not like.is_complex():
-            return torch.as_tensor(x, device=like.device)
-        return torch.as_tensor(x, device=like.device, dtype=like.dtype)
+        dtype = like.dtype.to_complex() if is_complex(x) else like.dtype
+        return torch.as_tensor(x, device=like.device, dtype=dtype)
     if is_torch(x):
         if like is not None:
             raise TypeError("Construct the geometry with torch tensors first.")
@@ -87,6 +85,17 @@ def eigh(matrix):
     return on_cpu(namespace(matrix).linalg.eigh, matrix)
 
 
+def pinv(gram, cutoff):
+    """Pseudo-inverse of a positive semidefinite matrix, dropping eigenvalues up to cutoff."""
+    if is_torch(gram):
+        # Differentiable even where the eigenvectors are not unique.
+        inverse = namespace(gram).linalg.pinv
+        return on_cpu(inverse, gram, atol=cutoff, rtol=0.0, hermitian=True)
+    values, vectors = np.linalg.eigh(gram)
+    keep = values > cutoff
+    return (vectors[:, keep] / values[keep]) @ vectors[:, keep].conj().T
+
+
 def eye(n, like):
     """Identity matrix with the dtype and device of like."""
     if is_torch(like):
@@ -101,17 +110,29 @@ def sqrt_nonnegative(x):
     return np.sqrt(np.maximum(x, 0))
 
 
-def promote_for_signal(matrix, signal):
-    """Torch matrix products require matching real or complex dtypes."""
-    if is_torch(signal) and signal.is_complex():
-        return matrix.to(signal.dtype)
-    return matrix
+def _same_dtype(arrays):
+    """Promote torch tensors to one dtype, as NumPy does by itself."""
+    if not is_torch(arrays[0]):
+        return arrays
+    dtype = reduce(namespace(arrays[0]).promote_types, (x.dtype for x in arrays))
+    return [x.to(dtype) for x in arrays]
+
+
+def matmul(a, b):
+    """a @ b, where one factor may be real and the other complex."""
+    a, b = _same_dtype((a, b))
+    return a @ b
+
+
+def contract(equation, *factors):
+    """opt_einsum.contract, where some factors may be real and others complex."""
+    return opt_einsum.contract(equation, *_same_dtype(factors))
 
 
 def index_sum(values, index, n):
     """Sum the rows of values into n rows: out[i] = Σ values[e] over index[e] = i."""
     if is_torch(values):
-        return values.new_zeros((n,) + values.shape[1:]).index_add(0, index, values)
+        return zeros((n,) + values.shape[1:], values).index_add(0, index, values)
     # Row i of the matrix has a one for each e with index[e] = i.
     members = sparse.csr_matrix(
         (np.ones(len(index), values.dtype), (index, np.arange(len(index)))), (n, len(index))
@@ -149,15 +170,15 @@ def blas_threads():
     return max((lib.num_threads for lib in _blas().lib_controllers), default=1)
 
 
-def map_blocks(function, n, width, like):
+def map_blocks(function, n, width, like, limit=0):
     """
-    Yield function(rows) for each slice of row_blocks(n, width, like), in order.
+    Yield function(rows) for each slice of row_blocks(n, width, like, limit), in order.
 
     NumPy multiplies a stack of small matrices on a single core. We therefore share
     its blocks between as many threads as BLAS would use (see OMP_NUM_THREADS),
     with BLAS itself held to one. Torch already spreads each block over its threads.
     """
-    blocks = row_blocks(n, width, like)
+    blocks = row_blocks(n, width, like, limit)
     threads = 1 if len(blocks) <= 1 or is_torch(like) else blas_threads()
     if threads == 1:
         yield from map(function, blocks)
@@ -206,15 +227,12 @@ def integrate(equation, *factors):
     def integral(rows):
         return contract(equation, *(factor[rows] for factor in factors))
 
-    terms, output = equation.split("->")
-    sizes = {i: size for term, factor in zip(terms.split(","), factors)
-             for i, size in zip(term, factor.shape)}
-    output_bytes = math.prod(sizes[i] for i in output) * itemsize(like)
-    if output_bytes > 2 * 1024**2:
-        # Every block returns a whole output. When that is large, use fewer blocks
-        # one at a time, and leave the threads to BLAS.
-        return sum(map(integral, row_blocks(n, width, like, limit=output_bytes)))
-    return sum(map_blocks(integral, n, width, like))
+    # Every block returns a whole output, so its temporaries can be as large.
+    limit = math.prod(integral(slice(0, 0)).shape) * itemsize(like)
+    if len(row_blocks(n, width, like, limit)) < blas_threads():
+        # A few large blocks would leave threads idle, so BLAS shares out each one.
+        return sum(map(integral, row_blocks(n, width, like, limit)))
+    return sum(map_blocks(integral, n, width, like, limit))
 
 
 def itemsize(x):
@@ -229,11 +247,14 @@ def arange(n, like):
     return np.arange(n)
 
 
-def ones(n, like):
-    """n ones with the dtype and device of like."""
-    if is_torch(like):
-        return like.new_ones(n)
-    return np.ones(n, dtype=like.dtype)
+def ones(shape, like):
+    """Array of ones with the dtype and device of like."""
+    return like.new_ones(shape) if is_torch(like) else np.ones(shape, dtype=like.dtype)
+
+
+def zeros(shape, like):
+    """Array of zeros with the dtype and device of like."""
+    return like.new_zeros(shape) if is_torch(like) else np.zeros(shape, dtype=like.dtype)
 
 
 def repeat(x, counts):
