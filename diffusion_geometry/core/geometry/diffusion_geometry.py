@@ -414,7 +414,6 @@ class DiffusionGeometry:
             Additional configuration parameters:
             - bandwidths (np.ndarray, optional): Bandwidths for the kernel.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
-            - block_bytes (int or None): Outer product threshold (default 1 MiB).
             - measure: "uniform" (default), "kernel" for normalised column
               sums of P, or one nonnegative mass per point.
             - function_basis (np.ndarray, optional): Precomputed basis of coefficient functions.
@@ -453,7 +452,6 @@ class DiffusionGeometry:
         cdc = partial(
             carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,
             bandwidths=bandwidths, use_mean_centres=use_mean_centres,
-            block_bytes=kwargs.get("block_bytes", 1024**2),
         )
 
         triple = ImmersedMarkovTriple(

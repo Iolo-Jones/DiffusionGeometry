@@ -1,10 +1,10 @@
 # from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
 import numpy as np
 from opt_einsum import contract
-from scipy import sparse
 
 from diffusion_geometry._array import (
     arange,
+    asarray,
     index_sum,
     indices,
     is_torch,
@@ -12,6 +12,7 @@ from diffusion_geometry._array import (
     map_rows,
     namespace,
     ones,
+    repeat,
 )
 from diffusion_geometry.utils.basis_utils import (
     get_symmetric_basis_indices,
@@ -123,7 +124,7 @@ def integrated_energy(basis, measure, kernel, neighbours, bandwidths, use_mean_c
 
 def carre_du_champ_graph(
     f, h, diffusion_kernel, edge_index, bandwidths=None, use_mean_centres=True,
-    *, block_bytes=1024**2, rows=None,
+    rows=None,
 ):
     """
     General carré du champ computation between two arbitrary functions (General Graph).
@@ -155,9 +156,6 @@ def carre_du_champ_graph(
         Shape: [n]
     use_mean_centres : bool
         Whether to use local means as centres for covariance.
-    block_bytes : int or None
-        Memory budget for the per-edge outer products (default 1 MiB).
-        None computes all edges at once.
     rows : int array, optional
         Points p at which to evaluate Γ, by default all n.
 
@@ -167,84 +165,63 @@ def carre_du_champ_graph(
         carré du champ (covariance) field.
         Shape: [rows, f_shape, h_shape]
     """
-    n = len(f)
     src, tgt = edge_index
     if rows is None:
-        rows = arange(n, like=f)
+        rows = arange(len(f), like=f)
     elif bandwidths is not None:
         bandwidths = bandwidths[rows]
-    if is_torch(diffusion_kernel):
-        from .torch_ops import edge_pairing
-
-        if len(rows) < n:
-            # Keep the edges of these points, numbered by their position in rows.
-            position = rows.new_full((n,), -1).index_copy_(0, rows, arange(len(rows), like=f))
-            kept = position[tgt] >= 0
-            src, tgt, diffusion_kernel = src[kept], position[tgt[kept]], diffusion_kernel[kept]
-        return edge_pairing(f, h, diffusion_kernel, tgt, src, rows,
-                            bandwidths, use_mean_centres, block_bytes)
-    # Store the kernel as a sparse matrix P[i, j] so that the edges of each
-    # point i are contiguous. Parallel edges are summed.
-    P = sparse.csr_matrix((diffusion_kernel, (tgt, src)), shape=(n, n))[rows]
-    return _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes)
+    # Number the points by their position in rows, or -1 if they are not needed.
+    position = -ones(len(f), like=tgt)
+    position[rows] = arange(len(rows), like=tgt)
+    out = position[tgt]
+    order = out.argsort()
+    order = order[out[order] >= 0]
+    return step_pairing(f, h, rows, out[order], src[order], diffusion_kernel[order],
+                        bandwidths, use_mean_centres)
 
 
-def step_pairing(f, h, rows, out, j, p, bandwidths, use_mean_centres, block_bytes):
+def step_pairing(f, h, rows, out, j, p, bandwidths=None, use_mean_centres=False):
     """
     Carré du champ at the points `rows`, from a list of steps sorted by out:
     step e goes from rows[out[e]] to j[e] with probability p[e].
     """
-    if is_torch(p):
-        from .torch_ops import edge_pairing
+    n = len(rows)
+    x = asarray(f, p).reshape(len(f), -1)  # [n, f_flat]
+    y = x if f is h else asarray(h, p).reshape(len(h), -1)  # [n, h_flat]
 
-        return edge_pairing(f, h, p, out, j, rows, bandwidths, use_mean_centres,
-                            block_bytes, sorted_rows=True)
-    # The steps are already sorted by out, so they form a CSR matrix directly.
-    row_starts = np.searchsorted(out, np.arange(len(rows) + 1))
-    P = sparse.csr_matrix((p, j, row_starts), shape=(len(rows), len(f)))
-    return _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes)
+    # Points have different numbers of steps. Cut the steps of each point into packs
+    # of the average number, which fill the rows of a table. The last pack of a
+    # point is padded with steps of probability zero.
+    size = max(1, -(-len(j) // max(1, n)))
+    counts = namespace(out).bincount(out, minlength=n)
+    packs = -(-counts // size)
+    owner = repeat(arange(n, like=out), packs)
+    ends = counts.cumsum(0)
+    skipped = (packs.cumsum(0) - packs) * size - (ends - counts)
+    steps = arange(len(owner) * size, like=out).reshape(-1, size) - skipped[owner, None]
+    padded = steps >= ends[owner, None]
+    steps[padded] = 0
+    nbrs, weights = j[steps], p[steps] * ~padded  # [packs, size]
 
+    def centres(values):
+        if use_mean_centres:
+            return index_sum(p[:, None] * values[j], out, n)
+        return values[rows]
 
-def _graph_pairing(f, h, P, rows, bandwidths, use_mean_centres, block_bytes):
-    """
-    Carré du champ at the points `rows`, where row r of the sparse matrix P
-    holds the transition probabilities out of point rows[r].
-    """
-    # Promote integers to float so that increments can be negative.
-    dtype = np.result_type(f.dtype, h.dtype, P.dtype, np.float32)
-    f_flat = f.reshape(len(f), -1)  # [n, f_flat]
-    h_flat = h.reshape(len(h), -1)  # [n, h_flat]
-    centre_f = P @ f_flat if use_mean_centres else f_flat[rows]  # [rows, f_flat]
-    centre_h = P @ h_flat if use_mean_centres else h_flat[rows]  # [rows, h_flat]
+    centre_x = centres(x)
+    centre_y = centre_x if x is y else centres(y)
 
-    # Each edge contributes a [f_flat, h_flat] outer product. To bound memory,
-    # process the edges in blocks, which stay sorted by their starting point.
-    edge_bytes = dtype.itemsize * f_flat.shape[1] * h_flat.shape[1]
-    block = P.nnz if block_bytes is None else block_bytes // edge_bytes
-    block = max(1, block)
+    def products(block):
+        """Sum the outer products of increments over each pack, by a matrix product."""
+        points = owner[block]
+        dx = x[nbrs[block]] - centre_x[points, None]
+        dy = dx if x is y else y[nbrs[block]] - centre_y[points, None]
+        return dx.swapaxes(1, 2) @ (weights[block][:, :, None] * dy)
 
-    edge_rows = np.repeat(np.arange(len(rows)), np.diff(P.indptr))
-    cdc_flat = np.zeros((len(rows), f_flat.shape[1], h_flat.shape[1]), dtype=dtype)
-    for start in range(0, P.nnz, block):
-        edges = slice(start, start + block)
-        i, j = edge_rows[edges], P.indices[edges]
-        # Expectation of differences, as in carre_du_champ_knn.
-        diff_f = np.subtract(f_flat[j], centre_f[i], dtype=dtype)  # [block, f_flat]
-        diff_h = np.subtract(h_flat[j], centre_h[i], dtype=dtype)  # [block, h_flat]
-        diff_f *= P.data[edges, None]
-        # Sum the outer products [block, f_flat, h_flat] over each run of
-        # edges with the same starting point.
-        runs = np.flatnonzero(np.diff(i, prepend=-1))
-        terms = diff_f[:, :, None] * diff_h[:, None, :]
-        cdc_flat[i[runs]] += np.add.reduceat(terms, runs, axis=0)
-        del terms  # free this block before allocating the next
-
-    if bandwidths is None:
-        cdc_flat /= 2
-    else:
-        cdc_flat /= 2 * np.asarray(bandwidths)[:, None, None]
-
-    return cdc_flat.reshape((len(rows),) + f.shape[1:] + h.shape[1:])
+    width = size * (x.shape[1] + y.shape[1])
+    cdc = index_sum(map_rows(products, len(owner), width, p), owner, n)
+    cdc = cdc / (2 if bandwidths is None else 2 * bandwidths[:, None, None])
+    return cdc.reshape((n,) + f.shape[1:] + h.shape[1:])
 
 
 def compound_matrix(gamma_coords, k):

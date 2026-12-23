@@ -186,7 +186,13 @@ class ShiftedResolvent(_CheckedEnergy):
                 self._solve = partial(xp.cholesky_solve, input2=xp.linalg.cholesky(shifted))
             elif sparse.issparse(self.reduced):
                 shifted = self.reduced + self.shift * sparse.eye(rank)
-                self._solve = sparse_linalg.splu(shifted.tocsc()).solve
+                # Order for a symmetric matrix. A positive one needs no pivoting.
+                self._solve = sparse_linalg.splu(
+                    shifted.tocsc(),
+                    permc_spec="MMD_AT_PLUS_A",
+                    diag_pivot_thresh=0.0,
+                    options=dict(SymmetricMode=True),
+                ).solve
             else:
                 shifted = self.reduced + self.shift * np.eye(rank)
                 self._solve = partial(linalg.cho_solve, linalg.cho_factor(shifted))

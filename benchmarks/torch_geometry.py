@@ -6,7 +6,8 @@ from time import perf_counter
 import torch
 
 from diffusion_geometry import DiffusionGeometry
-from diffusion_geometry.core.diffusion.torch_ops import edge_pairing, neighbours
+from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_graph
+from diffusion_geometry.core.diffusion.torch_ops import neighbours
 
 
 def measure(label, function):
@@ -56,18 +57,15 @@ def main():
     fused = measure("integrate steps directly", lambda: loss(True))
     torch.testing.assert_close(local, fused, atol=1e-5, rtol=1e-4)
 
-    rows = torch.arange(n, device=device)
     i = torch.randint(n, (n * k,), device=device)
     weights = torch.bincount(i, minlength=n)[i].float().reciprocal()
 
-    def pairing(limit):
-        gamma = edge_pairing(u, u, weights, i, j.flatten(), rows, None, False, limit)
+    def pairing():
+        gamma = carre_du_champ_graph(u, u, weights, torch.stack((j.flatten(), i)))
         (gradient,) = torch.autograd.grad(gamma.sum(), u)
         return gamma.detach(), gradient
 
-    grouped = measure("grouped products", lambda: pairing(1024**2))
-    full = measure("all outer products", lambda: pairing(None))
-    torch.testing.assert_close(grouped, full, atol=1e-4, rtol=1e-4)
+    measure("graph with unequal degrees", pairing)
 
 
 if __name__ == "__main__":

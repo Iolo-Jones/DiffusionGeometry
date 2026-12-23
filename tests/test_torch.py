@@ -131,7 +131,7 @@ def test_automatic_basis_solves_the_eigenproblem(device, dtype):
 def test_graph_and_maps(device):
     edges = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]], device=device)
     x = torch.arange(3.0, device=device)[:, None].requires_grad_()
-    dg = DG.from_edges(edges, immersion_coords=x, measure="degree", block_bytes=4)
+    dg = DG.from_edges(edges, immersion_coords=x, measure="degree")
     lap = dg.laplacian(0)
     torch.testing.assert_close(lap.spectrum(eigvals_only=True), x.new_tensor([0.0, 1.0, 2.0]))
     flip = IndexMap(dg, dg, [2, 1, 0])
@@ -281,7 +281,7 @@ def test_graph_energy_with_multiple_edge_blocks(device):
     edges = torch.tensor([[0, 1, 2, 0, 2, 1], [1, 0, 0, 2, 1, 2]], device=device)
     p = torch.tensor([0.4, 0.3, 0.7, 0.8, 0.6, 0.2], device=device, requires_grad=True)
     x = torch.randn(3, 2, device=device, requires_grad=True)
-    dg = DG.from_graph_kernel(edges, p, x, function_basis=x, block_bytes=16, use_mean_centres=True)
+    dg = DG.from_graph_kernel(edges, p, x, function_basis=x, use_mean_centres=True)
     direct = dg.laplacian(0).weak
     local = torch.einsum("i,ijk->jk", dg.measure, dg.cache.gamma_functions)
     torch.testing.assert_close(local, direct)
@@ -301,7 +301,7 @@ def test_nearest_neighbours_with_one_distant_outlier(device):
 
 
 @pytest.mark.parametrize("mean", [False, True])
-def test_grouped_edge_pairing_matches_outer_products(device, mean):
+def test_edge_pairing_matches_outer_products(device, mean):
     from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_graph
 
     # Unsorted edges, unequal degrees, one empty row and one high-degree row.
@@ -312,11 +312,24 @@ def test_grouped_edge_pairing_matches_outer_products(device, mean):
     x = torch.randn(4, 2, 3, dtype=p.dtype, device=device, requires_grad=True)
     y = torch.randn(4, 4, dtype=p.dtype, device=device, requires_grad=True)
 
-    def pair(limit):
-        z = carre_du_champ_graph(x, y, p, edges, use_mean_centres=mean, block_bytes=limit)
+    def outer_products():
+        source, target = edges
+        dx, dy = x[source] - x[target], y[source] - y[target]
+        if mean:
+            zeros = [z.new_zeros(z.shape) for z in (x, y)]
+            means = [
+                zero.index_add(0, target, torch.einsum("e,e...->e...", p, z[source]))
+                for zero, z in zip(zeros, (x, y))
+            ]
+            dx, dy = x[source] - means[0][target], y[source] - means[1][target]
+        products = torch.einsum("e,eab,ec->eabc", p, dx, dy) / 2
+        return products.new_zeros(4, 2, 3, 4).index_add(0, target, products)
+
+    def with_gradients(z):
         return z, torch.autograd.grad(z.square().sum(), (x, y, p))
 
-    torch.testing.assert_close(pair(1), pair(None))
+    packed = carre_du_champ_graph(x, y, p, edges, use_mean_centres=mean)
+    torch.testing.assert_close(with_gradients(packed), with_gradients(outer_products()))
 
 
 def test_triangle_order_on_a_hub_graph(device):

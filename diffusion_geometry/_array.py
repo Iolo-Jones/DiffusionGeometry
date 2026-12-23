@@ -112,11 +112,12 @@ def index_sum(values, index, n):
     """Sum the rows of values into n rows: out[i] = Σ values[e] over index[e] = i."""
     if is_torch(values):
         return values.new_zeros((n,) + values.shape[1:]).index_add(0, index, values)
-    if values.ndim == 1 and values.dtype.kind == "f":
-        return np.bincount(index, weights=values, minlength=n)  # fast path
-    out = np.zeros((n,) + values.shape[1:], dtype=values.dtype)
-    np.add.at(out, index, values)
-    return out
+    # Row i of the matrix has a one for each e with index[e] = i.
+    members = sparse.csr_matrix(
+        (np.ones(len(index), values.dtype), (index, np.arange(len(index)))), (n, len(index))
+    )
+    columns = values.reshape(len(index), math.prod(values.shape[1:]))
+    return (members @ columns).reshape((n,) + values.shape[1:])
 
 
 def row_blocks(n, width, like, limit=0):

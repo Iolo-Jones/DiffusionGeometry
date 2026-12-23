@@ -38,9 +38,7 @@ if __name__ == "__main__":
         few = measure("10 rows", lambda: walk.gamma(values, values, rows=range(10)))
         all_rows = measure("all rows", lambda: walk.gamma(values, values))
         np.testing.assert_allclose(few, all_rows[:10])
-        for budget in (256 * 1024, 1024**2, 4 * 1024**2, 16 * 1024**2, None):
-            label = "one pass" if budget is None else f"{budget / 2**20:g} MiB"
-            result = measure(label, lambda: carre_du_champ_graph(
-                values, values, weight, edges, use_mean_centres=False, block_bytes=budget
-            ))
-            np.testing.assert_allclose(all_rows, result, atol=1e-12)
+        result = measure("edge list", lambda: carre_du_champ_graph(
+            values, values, weight, edges, use_mean_centres=False
+        ))
+        np.testing.assert_allclose(all_rows, result, atol=1e-12)

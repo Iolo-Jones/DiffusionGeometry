@@ -140,7 +140,7 @@ class SparseWalk:
         rows, out, j, p = self._select(rows)
         return index_sum(p * (f[j] - f[rows[out]]), out, len(rows)) / self._rho[rows]
 
-    def gamma(self, f, h, *, rows=None, use_mean_centres=False, block_bytes=1024**2):
+    def gamma(self, f, h, *, rows=None, use_mean_centres=False):
         """
         Carré du champ of f and h at each starting vertex i,
 
@@ -156,9 +156,6 @@ class SparseWalk:
             Replace f(i), h(i) by Pf(i), Ph(i) to measure covariance between
             destinations. A deterministic step then has zero energy even
             when it changes f.
-        block_bytes : int or None, optional
-            Memory budget for the per-edge outer products (default 1 MiB).
-            None computes all edges at once.
 
         Returns
         -------
@@ -167,9 +164,7 @@ class SparseWalk:
         """
         f, h = self._values(f), self._values(h)
         rows, out, j, p = self._select(rows)
-        return step_pairing(
-            f, h, rows, out, j, p, self._rho[rows], use_mean_centres, block_bytes
-        )
+        return step_pairing(f, h, rows, out, j, p, self._rho[rows], use_mean_centres)
 
     def gamma2(self, f, h=None, *, rows=None):
         """
