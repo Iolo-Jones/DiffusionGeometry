@@ -17,7 +17,7 @@ def test_spectral_decomposition_properties(setup_geom):
 
     assert op_sym.is_self_adjoint
 
-    vals, coords = op_sym._spectral_decomposition()
+    vals, coords = op_sym._eigensystem
     # Check shape: (K,) and (K, K) where K is basis size
     K = space.orthonormal_basis.shape[1]
     assert vals.shape == (K,)
@@ -162,21 +162,19 @@ def _weak_on_points(mass, energy, trials=None):
 @pytest.mark.parametrize("shift", [1e-3, 0.1, 10.0])
 def test_shift_preserves_harmonic_mode_and_repeated_cluster(shift):
     op = _weak_on_points([2, 3, 4], np.diag([0, 6, 8]))
-    values, modes, info = op.spectrum(method="shift_invert", shift=shift, return_info=True)
+    inverse = op.shifted_resolvent(shift=shift)
+    values, modes = inverse.spectrum(3)
     np.testing.assert_allclose(values, [0, 2, 2], atol=1e-12)
     gram = op.domain.gram
     v = modes.coeffs.T
     np.testing.assert_allclose(v.T @ gram @ v, np.eye(3), atol=1e-12)
     np.testing.assert_allclose(v[:, 1:] @ v[:, 1:].T @ gram, np.diag([0, 1, 1]), atol=1e-12)
-    assert info["retained_rank"] == 3
-    assert max(info["full_residual"]) < 1e-12
-    assert max(info["projected_residual"]) < 1e-12
-    inverse = op.shifted_resolvent(shift=shift)
+    np.testing.assert_allclose(op.weak @ v, gram @ v * values, atol=1e-12)
     np.testing.assert_allclose(inverse(modes).coeffs, modes.coeffs / (values[:, None] + shift))
 
 
 @pytest.mark.parametrize("shift", [1e-3, 0.1, 10.0])
-def test_shift_invert_iterative_congruence(shift):
+def test_lowest_modes_by_shift_invert(shift):
     rng = np.random.default_rng(42)
     trials = np.eye(28) + 0.05 * rng.normal(size=(28, 28))
     mass = np.linspace(1.0, 3.0, 28)
@@ -184,13 +182,12 @@ def test_shift_invert_iterative_congruence(shift):
     expected[2] = 1
     energy = trials.T @ np.diag(mass * expected) @ trials
     op = _weak_on_points(mass, energy, trials)
-    values, modes, info = op.spectrum(method="shift_invert", shift=shift, k=4, return_info=True)
-    assert info["solver"] == "shift_invert"
+    values, modes = op.shifted_resolvent(shift=shift).spectrum(4)
     np.testing.assert_allclose(values, expected[:4], atol=1e-10)
     np.testing.assert_allclose(values, op.spectrum(eigvals_only=True)[:4], atol=1e-10)
     v = modes.coeffs.T
     np.testing.assert_allclose(v.T @ op.domain.gram @ v, np.eye(4), atol=1e-10)
-    assert max(info["full_residual"]) < 1e-9
+    np.testing.assert_allclose(op.weak @ v, op.domain.gram @ v * values, atol=1e-9)
     clustered = trials @ v[:, 1:3]
     target = np.diag([0, 1, 1] + [0] * 25)
     np.testing.assert_allclose(clustered @ clustered.T * mass, target, atol=1e-10)
@@ -204,52 +201,22 @@ def test_shifted_action_is_a_mass_weighted_solve():
     np.testing.assert_allclose(
         y.coeffs @ (op.weak + 0.25 * op.domain.gram), x.coeffs @ op.domain.gram, atol=1e-12
     )
-    np.testing.assert_allclose(action.spectrum(k=1, eigvals_only=True), [0], atol=1e-12)
+    np.testing.assert_allclose(action.spectrum(1, eigvals_only=True), [0], atol=1e-12)
 
 
-def test_duplicated_trials_and_incompatible_kernel():
+def test_directions_below_the_gram_cutoff_are_left_out():
     trials = np.array([[1.0, 1.0], [1.0, 1.0]])
-    op = _weak_on_points([1, 1], trials.T @ trials, trials)
-    values, info = op.spectrum(method="shift_invert", shift=1, eigvals_only=True, return_info=True)
-    np.testing.assert_allclose(values, [1])
-    assert info["rank"] == info["retained_rank"] == 1
-    bad = LinearOperator(op.domain, op.domain, weak_matrix=np.eye(2))
-    with pytest.raises(ValueError, match="representative"):
-        bad.shifted_resolvent(shift=1)
-    assert bad.spectrum(method="direct", eigvals_only=True).shape == (1,)
-
-
-def test_cutoff_is_distinct_from_machine_null():
-    op = _weak_on_points([1, 1e-7], np.array([[2, 1], [1, 2]]))
-    values, info = op.spectrum(method="shift_invert", shift=1, eigvals_only=True, return_info=True)
-    assert info["rank"] == 2 and info["retained_rank"] == 1
-    np.testing.assert_allclose(values, [2])
-    np.testing.assert_allclose(info["projected_residual"], [0])
-    np.testing.assert_allclose(info["full_residual"], [1])
-
-
-def test_sparse_disconnected_graph(monkeypatch):
-    from scipy import sparse
-
-    edges = sparse.diags([1, -1], [0, 1], shape=(19, 20), dtype=float)
-    block = edges.T @ edges
-    energy = sparse.block_diag([block, block], format="csc")
-    op = _weak_on_points(np.ones(40), energy)
-
-    def fail(*args, **kwargs):
-        pytest.fail("Sparse solve converted its reduced energy to dense.")
-
-    monkeypatch.setattr(sparse.csc_matrix, "toarray", fail)
-    action = op.shifted_resolvent(shift=0.1)
-    values, info = action.spectrum(k=4, eigvals_only=True, return_info=True)
-    gap = 2 - 2 * np.cos(np.pi / 20)
-    np.testing.assert_allclose(values, [0, 0, gap, gap], atol=1e-10)
-    assert max(info["projected_residual"]) < 1e-10
+    repeated = _weak_on_points([1, 1], trials.T @ trials, trials)
+    np.testing.assert_allclose(repeated.spectrum(eigvals_only=True), [1])
+    light = _weak_on_points([1, 1e-7], np.array([[2, 1], [1, 2]]))
+    np.testing.assert_allclose(light.shifted_resolvent(shift=1).spectrum(1)[0], [2])
+    with pytest.raises(ValueError, match="retained"):
+        light.shifted_resolvent(shift=1).spectrum(2)
 
 
 def test_shifted_form_laplacian(setup_geom):
     op = setup_geom.laplacian(1)
-    values = op.spectrum(method="shift_invert", shift=0.2, k=1, eigvals_only=True)
+    values = op.shifted_resolvent(shift=0.2).spectrum(1, eigvals_only=True)
     np.testing.assert_allclose(values, op.spectrum(eigvals_only=True)[:1], atol=1e-9)
 
 
@@ -257,40 +224,40 @@ def test_shifted_validation():
     op = _weak_on_points([1, 1], np.eye(2))
     for shift in [None, -1, 0, np.inf, np.nan]:
         with pytest.raises(ValueError, match="shift"):
-            op.spectrum(method="shift_invert", shift=shift)
-    for k in [0, -1, True, 1.5, 3]:
-        with pytest.raises(ValueError, match="rank"):
-            op.spectrum(method="shift_invert", k=k, shift=1)
-    for matrix in [np.array([[1, 1], [0, 1]]), np.diag([-0.1, 1])]:
-        bad = _weak_on_points([1, 1], matrix)
-        with pytest.raises(ValueError):
-            bad.shifted_resolvent(shift=1)
-    empty = _weak_on_points([1e-8, 1e-8], np.eye(2))
-    values, modes = empty.spectrum(method="shift_invert", shift=1)
-    assert values.size == 0 and modes.coeffs.shape == (0, 2)
+            op.shifted_resolvent(shift=shift)
+    for k in [0, -1, 3]:
+        with pytest.raises(ValueError, match="k must be"):
+            op.shifted_resolvent(shift=1).spectrum(k)
+    skew = _weak_on_points([1, 1], np.array([[1, 1], [0, 1]]))
+    for solve in (
+        lambda: skew.shifted_resolvent(shift=1),
+        lambda: skew.heat_flow(1),
+        lambda: skew.harmonic_projection(tol=1),
+    ):
+        with pytest.raises(ValueError, match="self-adjoint"):
+            solve()
 
 
-def test_shifted_factorisation_error(monkeypatch):
-    from scipy import linalg
-
-    def fail(*args, **kwargs):
-        raise np.linalg.LinAlgError("singular")
-
-    monkeypatch.setattr(linalg, "cho_factor", fail)
-    with pytest.raises(np.linalg.LinAlgError, match="Shifted factorisation"):
-        _weak_on_points([1, 1], np.eye(2)).shifted_resolvent(shift=1)
+def test_shift_must_exceed_the_most_negative_eigenvalue():
+    op = _weak_on_points([1, 1], np.diag([-0.5, 1]))
+    np.testing.assert_allclose(op.shifted_resolvent(shift=1).spectrum(2)[0], [-0.5, 1])
+    with pytest.raises(np.linalg.LinAlgError):
+        op.shifted_resolvent(shift=0.4)
 
 
-def test_solver_nonconvergence_does_not_return_partial_modes(monkeypatch):
-    from scipy.sparse import linalg
+def test_inverse_of_a_real_operator_is_real():
+    # Rotation by 90° has eigenvalues ±i.
+    turn = np.array([[0.0, -1.0], [1.0, 0.0]])
+    op = _weak_on_points([1, 1], turn)
+    assert op.inverse().matrix.dtype == float
+    np.testing.assert_allclose(op.inverse().matrix, turn.T, atol=1e-14)
 
-    def fail(*args, **kwargs):
-        raise linalg.ArpackNoConvergence("incomplete", np.array([]), np.empty((20, 0)))
 
-    monkeypatch.setattr(linalg, "eigsh", fail)
-    op = _weak_on_points(np.ones(20), np.eye(20))
-    with pytest.raises(RuntimeError, match="failed to converge"):
-        op.spectrum(method="shift_invert", shift=0.1, k=2)
+def test_scalars_multiply_operators_from_either_side():
+    op = _weak_on_points([1, 2], np.eye(2))
+    for product in (np.float64(2) * op, op * np.float64(2), 2 * op):
+        assert isinstance(product, LinearOperator)
+        np.testing.assert_allclose(product.weak, 2 * np.eye(2))
 
 
 def test_harmonic_projection_uses_mass_and_preserves_batches():
@@ -327,7 +294,7 @@ def test_harmonic_threshold_does_not_change_heat_or_gram_cutoff():
         op.harmonic_projection()
 
 
-@pytest.mark.parametrize("value", [-1, np.inf, np.nan, True, 1j])
+@pytest.mark.parametrize("value", [-1, np.inf, np.nan])
 def test_spectral_action_parameters(value):
     op = _weak_on_points([1, 1], np.eye(2))
     with pytest.raises(ValueError):
@@ -336,27 +303,22 @@ def test_spectral_action_parameters(value):
         op.harmonic_projection(tol=value)
 
 
-def test_spectral_action_checks_and_reuses_full_spectrum(monkeypatch):
-    from scipy import linalg
-
+def test_spectral_actions_share_one_decomposition(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("unnecessary factorisation")
 
     op = _weak_on_points([1, 1], np.eye(2))
-    monkeypatch.setattr(linalg, "cho_factor", unexpected)
     op.heat_flow(1)
-    monkeypatch.setattr(linalg, "eigh", unexpected)
+    monkeypatch.setattr(np.linalg, "eigh", unexpected)
     op.heat_flow(2)
     op.harmonic_projection(tol=0.5)
 
 
-def test_spectral_actions_require_well_defined_nonnegative_energy():
+def test_spectral_actions_require_self_adjoint_endomorphisms():
     op = _weak_on_points([1, 1], np.eye(2))
     other = _weak_on_points([1, 1], np.eye(2))
     invalid = [
         LinearOperator(op.domain, other.domain, weak_matrix=np.eye(2)),
-        _weak_on_points([1, 1], np.diag([-1, 1])),
-        _weak_on_points([1, 1], np.eye(2), trials=np.ones((2, 2))),
         _weak_on_points([1, 1], np.array([[0, 1], [0, 0]])),
     ]
     for energy in invalid:

@@ -10,10 +10,9 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry import operators
-from diffusion_geometry._array import asarray, is_torch, namespace
+from diffusion_geometry._array import asarray, contract, is_torch, namespace
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 
 if TYPE_CHECKING:

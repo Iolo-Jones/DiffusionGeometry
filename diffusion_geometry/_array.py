@@ -4,10 +4,10 @@ import math
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, reduce
 
 import numpy as np
-from opt_einsum import contract
+import opt_einsum
 from scipy import sparse
 from threadpoolctl import ThreadpoolController
 
@@ -28,10 +28,8 @@ def asarray(x, like=None):
     if is_torch(like):
         import torch
 
-        complex_input = x.is_complex() if is_torch(x) else np.iscomplexobj(x)
-        if complex_input and not like.is_complex():
-            return torch.as_tensor(x, device=like.device)
-        return torch.as_tensor(x, device=like.device, dtype=like.dtype)
+        dtype = like.dtype.to_complex() if is_complex(x) else like.dtype
+        return torch.as_tensor(x, device=like.device, dtype=dtype)
     if is_torch(x):
         if like is not None:
             raise TypeError("Construct the geometry with torch tensors first.")
@@ -112,12 +110,23 @@ def sqrt_nonnegative(x):
     return np.sqrt(np.maximum(x, 0))
 
 
+def _same_dtype(arrays):
+    """Promote torch tensors to one dtype, as NumPy does by itself."""
+    if not is_torch(arrays[0]):
+        return arrays
+    dtype = reduce(namespace(arrays[0]).promote_types, (x.dtype for x in arrays))
+    return [x.to(dtype) for x in arrays]
+
+
 def matmul(a, b):
     """a @ b, where one factor may be real and the other complex."""
-    if is_torch(a):
-        dtype = namespace(a).promote_types(a.dtype, b.dtype)
-        a, b = a.to(dtype), b.to(dtype)
+    a, b = _same_dtype((a, b))
     return a @ b
+
+
+def contract(equation, *factors):
+    """opt_einsum.contract, where some factors may be real and others complex."""
+    return opt_einsum.contract(equation, *_same_dtype(factors))
 
 
 def index_sum(values, index, n):

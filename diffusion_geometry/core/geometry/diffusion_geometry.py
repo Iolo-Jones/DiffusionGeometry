@@ -5,12 +5,12 @@ from math import comb
 from typing import Union
 
 import numpy as np
-from opt_einsum import contract
 
 from diffusion_geometry import operators, tensors
 from diffusion_geometry._array import (
     arange,
     asarray,
+    contract,
     eye,
     index_sum,
     indices,

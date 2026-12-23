@@ -2,10 +2,9 @@ from functools import lru_cache
 from itertools import combinations, combinations_with_replacement, permutations
 
 import numpy as np
-from opt_einsum import contract
 from scipy.special import comb
 
-from diffusion_geometry._array import asarray, indices, zeros
+from diffusion_geometry._array import asarray, contract, indices, zeros
 
 
 @lru_cache(maxsize=None)

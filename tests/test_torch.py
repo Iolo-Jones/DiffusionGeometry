@@ -458,3 +458,46 @@ def test_scalar_curvature_matches_numpy(device):
     np.testing.assert_allclose(curvature.detach().cpu(), expected, rtol=1e-6)
     curvature.square().mean().backward()
     assert points.grad.isfinite().all() and points.grad.norm() > 0
+
+
+def test_complex_fields_and_operators_match_numpy(device):
+    rng = np.random.default_rng(8)
+    x = rng.normal(size=(40, 3))
+    options = dict(knn_kernel=12, fixed_bandwidth=1.5, function_basis=np.c_[np.ones(40), x])
+
+    def quantities(dg):
+        f = 1j * dg.function(x[:, 0]) + dg.function(x[:, 1]) + 1j
+        X = dg.grad(f)
+        laplacian = dg.laplacian(0)
+        yield f.norm(), f.pointwise_norm(), dg.inner(f, dg.function(x[:, 1]))
+        yield f.d()(X), dg.lie_bracket(X, X.real).coeffs, X.to_ambient()
+        yield X.operator.matrix, dg.hessian(f)(X, X)
+        yield (1j * laplacian)(f).coeffs, (1j * laplacian).adjoint.matrix
+        yield laplacian.shifted_resolvent(shift=0.1)(f).coeffs, laplacian.heat_flow(0.1)(f).coeffs
+
+    expected = quantities(DG.from_point_cloud(x, **options))
+    results = quantities(DG.from_point_cloud(torch.tensor(x, device=device), **options))
+    for group, torch_group in zip(expected, results):
+        for value, result in zip(group, torch_group):
+            np.testing.assert_allclose(torch.as_tensor(result).cpu(), value, atol=1e-10)
+
+
+def test_inverse_of_a_real_operator_applies_to_real_fields(device):
+    from diffusion_geometry.operators import LinearOperator
+
+    dg = DG.from_edges(torch.tensor([[0, 1], [1, 0]], device=device), measure=[1.0, 1.0])
+    op = LinearOperator(
+        dg.function_space, dg.function_space, weak_matrix=dg.measure.new_tensor([[1, 1], [0, 2]])
+    )
+    f = dg.function([1.0, 2.0])
+    torch.testing.assert_close(op(op.inverse()(f)).coeffs, f.coeffs)
+
+
+def test_eigensolver_with_more_components_than_functions(device):
+    # 30 separate pairs have 30 eigenvalues equal to 1.
+    i = torch.arange(60, device=device)
+    kernel = torch.full((60, 2), 0.5, device=device, dtype=torch.double)
+    nbrs = torch.stack((i, i ^ 1), dim=1)
+    coords = torch.randn(60, 2, device=device, dtype=torch.double)
+    dg = DG.from_knn_kernel(nbrs, kernel, coords, n_function_basis=5)
+    torch.testing.assert_close(dg.laplacian(0).weak, torch.zeros_like(dg.laplacian(0).weak))

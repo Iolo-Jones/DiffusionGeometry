@@ -1,6 +1,5 @@
-from opt_einsum import contract
 
-from diffusion_geometry._array import integrate
+from diffusion_geometry._array import contract, integrate
 
 
 def metric(u_n1, matrices):

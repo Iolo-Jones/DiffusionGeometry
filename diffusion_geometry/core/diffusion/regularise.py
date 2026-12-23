@@ -1,6 +1,6 @@
 import numpy as np
 
-from diffusion_geometry._array import map_rows, namespace
+from diffusion_geometry._array import map_rows, matmul, namespace
 
 
 def regularise_diffusion(
@@ -32,7 +32,7 @@ def regularise_diffusion(
 
     def average(rows):
         # x_reg(p) = sum_k K(p, k) * x(nbr_k)
-        return (kernel[rows, None, :] @ x_flat[nbr_indices[rows]])[:, 0]
+        return matmul(kernel[rows, None, :], x_flat[nbr_indices[rows]])[:, 0]
 
     return map_rows(average, len(x_flat), width, x_flat).reshape(x.shape)
 
@@ -52,6 +52,6 @@ def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
 
     def project(x):
         x_flat = x.reshape(u.shape[0], -1)
-        return (u @ (dual @ x_flat)).reshape(x.shape)
+        return matmul(u, matmul(dual, x_flat)).reshape(x.shape)
 
     return project

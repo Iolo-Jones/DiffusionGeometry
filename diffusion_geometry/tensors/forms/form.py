@@ -10,9 +10,8 @@ from math import comb
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
-from diffusion_geometry._array import asarray, eye, indices
+from diffusion_geometry._array import asarray, contract, eye, indices
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.tensors.tensor02.tensor02 import Tensor02
 from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
