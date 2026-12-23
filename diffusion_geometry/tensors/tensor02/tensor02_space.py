@@ -25,6 +25,10 @@ class Tensor02Space(BaseTensorSpace):
     """
 
     @property
+    def component_dim(self) -> int:
+        return self.dg.dim**2
+
+    @property
     def cdc_components(self) -> "np.ndarray":
         """
         Pointwise carré du champ components for (0,2)-tensors, Γ(dxᵢ ⊗ dxⱼ, dxₖ ⊗ dxₗ) = Γⁱᵏ(x) Γʲˡ(x).

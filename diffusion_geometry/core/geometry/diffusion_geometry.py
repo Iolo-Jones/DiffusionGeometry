@@ -435,8 +435,6 @@ class DiffusionGeometry:
             edge_index = indices(edge_index, like)
             if bandwidths is not None:
                 bandwidths = asarray(bandwidths, like)
-            if function_basis is not None:
-                function_basis = asarray(function_basis, like)
         if isinstance(measure, str) and measure == "kernel":
             # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
             column_sums = index_sum(kernel, edge_index[0], n)
@@ -447,6 +445,7 @@ class DiffusionGeometry:
         measure = integration_weights(n, measure, like=kernel)
         if function_basis is None:
             function_basis = eye(n, kernel)
+        function_basis = asarray(function_basis, kernel)
 
         cdc = partial(
             carre_du_champ_graph, diffusion_kernel=kernel, edge_index=edge_index,

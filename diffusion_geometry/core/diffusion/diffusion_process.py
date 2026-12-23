@@ -1,10 +1,20 @@
 import numpy as np
-from scipy.sparse import coo_matrix, diags, issparse
-from scipy.sparse.linalg import eigsh
+from scipy.sparse import diags, issparse
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import LinearOperator, eigsh
 from scipy.spatial import KDTree
 from sklearn.neighbors import NearestNeighbors
 
-from diffusion_geometry._array import blas_threads, is_torch, map_blocks, namespace
+from diffusion_geometry._array import (
+    arange,
+    blas_threads,
+    index_sum,
+    is_torch,
+    map_blocks,
+    namespace,
+    repeat,
+    sparse_matrix,
+)
 
 
 def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32, *, block_size=None, backend="native"):
@@ -55,6 +65,8 @@ def cpu_neighbours(x, k):
         raise ValueError("Expected at least as many points as neighbours.")
     if x.shape[1] <= 8:
         return KDTree(x).query(x, np.arange(1, k + 1), workers=blas_threads())
+    # Matrix products lose digits to rounding when the points are far from the origin.
+    x = x - x.mean(0)
     return NearestNeighbors(n_neighbors=k, algorithm="brute").fit(x).kneighbors(x)
 
 
@@ -118,19 +130,23 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
         Estimated intrinsic dimension.
     """
 
-    if is_torch(kernel_entries):
-        from .torch_ops import tune_bandwidth
-
-        return tune_bandwidth(kernel_entries, epsilons)
-
-    def totals(rows):
-        return np.exp(-kernel_entries[rows].ravel() / epsilons[:, None]).sum(axis=1)
-
     n, k = kernel_entries.shape
-    averages = sum(map_blocks(totals, n, k * len(epsilons), kernel_entries)) / (n * k)
-    slopes = np.diff(np.log(averages)) / np.diff(np.log(epsilons))
-    start = slopes.argmax()
-    return epsilons[start], 2 * slopes[start]
+    xp = namespace(kernel_entries)
+
+    def slopes(entries, grid):
+        """Slope of log mean exp(-entries/ε) against log ε, between grid points."""
+
+        def totals(rows):
+            return xp.exp(-entries[rows].reshape(1, -1) / grid[:, None]).sum(1)
+
+        means = sum(map_blocks(totals, n, k * len(grid), entries)) / (n * k)
+        return xp.diff(xp.log(means)) / xp.diff(xp.log(grid))
+
+    # The choice of interval is discrete, so differentiate only its two endpoints.
+    fixed = kernel_entries.detach() if is_torch(kernel_entries) else kernel_entries
+    start = int(slopes(fixed, epsilons).argmax())
+    interval = epsilons[start : start + 2]
+    return interval[0], 2 * slopes(kernel_entries, interval)[0]
 
 
 def markov_chain(
@@ -281,23 +297,18 @@ def build_symmetric_kernel_matrix(diffusion_kernel, nbr_indices):
     """
 
     n, k = diffusion_kernel.shape
+    i, j = repeat(arange(n, like=nbr_indices), k), nbr_indices.reshape(-1)
+    # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
+    xp, half = namespace(diffusion_kernel), diffusion_kernel.reshape(-1) / 2
+    K = sparse_matrix(xp.concatenate((i, j)), xp.concatenate((j, i)),
+                      xp.concatenate((half, half)), (n, n))
+    return K, kernel_degrees(diffusion_kernel, nbr_indices)
 
-    if is_torch(diffusion_kernel):
-        from .torch_ops import symmetric_kernel
 
-        return symmetric_kernel(nbr_indices, diffusion_kernel)
-    # Form a sparse kernel matrix K
-    K = coo_matrix(
-        (
-            diffusion_kernel.flatten(),
-            (np.repeat(np.arange(n), k), nbr_indices.flatten()),
-        ),
-        shape=(n, n),
-    )
-    K = (K + K.T) / 2
-    row_sums = K.sum(axis=0).A[0]
-
-    return K, row_sums
+def kernel_degrees(diffusion_kernel, nbr_indices):
+    """Row sums of K = (P + Pᵀ)/2, without forming K."""
+    incoming = index_sum(diffusion_kernel.reshape(-1), nbr_indices.reshape(-1), len(nbr_indices))
+    return (diffusion_kernel.sum(1) + incoming) / 2
 
 
 def compute_eigenfunction_basis(
@@ -344,14 +355,29 @@ def compute_eigenfunction_basis(
     # Low energy means eigenvalue λ near 1, so take the largest algebraic
     # eigenvalues (not the largest |λ|, which can be near -1) and reverse
     # them into increasing energy 1 - λ.
-    if n0_eff < n:
+    # Iterating only pays when a small share of the modes is wanted.
+    if 10 * n0_eff <= n:
         # Converge fully from a fixed start, so the same data gives the same
         # basis. A random start with a loose tolerance moved low Hodge
         # eigenvalues by tens of percent between runs.
         start = np.random.default_rng(0).standard_normal(n)
-        _, vectors = eigsh(K_sym, n0_eff, which="LA", v0=start)
+        # The solver can miss copies of a repeated eigenvalue. Each component of
+        # the graph has a mode with λ = 1, so write these down and move them to -1.
+        # Links below rounding error do not connect anything.
+        links = K_sym > np.finfo(K_sym.dtype).eps
+        count, component = connected_components(links, directed=False)
+        known = np.sqrt(row_sums)[:, None] * (component[:, None] == np.arange(min(count, n0_eff)))
+        known /= np.linalg.norm(known, axis=0)
+        others = LinearOperator(
+            (n, n), lambda x: K_sym @ x - 2 * known @ (known.T @ x), dtype=K_sym.dtype
+        )
+        vectors = known[:, ::-1]
+        if count < n0_eff:
+            _, rest = eigsh(others, n0_eff - count, which="LA", v0=start)
+            vectors = np.hstack((rest, vectors))
     else:
         _, vectors = np.linalg.eigh(K_sym.toarray() if issparse(K_sym) else K_sym)
+        vectors = vectors[:, -n0_eff:]
 
     # Normalise so the basis is orthonormal for the probability measure
     # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph.

@@ -2,6 +2,7 @@
 
 import math
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
@@ -35,7 +36,11 @@ def asarray(x, like=None):
         if like is not None:
             raise TypeError("Construct the geometry with torch tensors first.")
         return x
-    return np.asarray(x)
+    x = np.asarray(x)
+    if like is not None and x.dtype.kind in "biu":
+        # Differences of unsigned integers would wrap around.
+        return x.astype(np.result_type(like, np.float32))
+    return x
 
 
 def indices(x, like):
@@ -133,6 +138,10 @@ def _blas():
     return ThreadpoolController().select(user_api="blas")
 
 
+# Overlapping limits from two threads could restore the wrong number.
+_blas_lock = threading.RLock()
+
+
 def blas_threads():
     """Number of threads that NumPy uses for a matrix product."""
     return max((lib.num_threads for lib in _blas().lib_controllers), default=1)
@@ -151,7 +160,7 @@ def map_blocks(function, n, width, like):
     if threads == 1:
         yield from map(function, blocks)
         return
-    with _blas().limit(limits=1), ThreadPoolExecutor(threads) as pool:
+    with _blas_lock, _blas().limit(limits=1), ThreadPoolExecutor(threads) as pool:
         yield from pool.map(function, blocks)
 
 

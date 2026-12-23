@@ -24,7 +24,7 @@ for step in range(3):
     optimizer.zero_grad()
     basis = torch.cat((torch.ones_like(x[:, :1]), x), dim=1)
     dg = DiffusionGeometry.from_point_cloud(
-        x, knn_kernel=16, fixed_bandwidth=0.5, function_basis=basis
+        x, knn_kernel=256, fixed_bandwidth=0.5, function_basis=basis
     )
     f = Function.from_pointwise_basis(observations, dg, method="tikhonov", alpha=0.01)
     c = f.coeffs
@@ -32,6 +32,13 @@ for step in range(3):
     loss.backward()
     optimizer.step()
 ```
+
+With a fixed bandwidth, let the number of neighbours grow with the batch, for
+example to half of it as here. A fixed number covers less and less of the kernel
+as the points get denser, and the energy tends to zero. On the unit sphere with
+bandwidth 0.5, 16 neighbours give 1.12 for a batch of 128 but 0.03 for 8192,
+where the exact energy is 2. Half the batch gives 1.70 to 1.86. The automatic
+bandwidth adapts to the neighbours, and gives 1.50 for every batch size.
 
 The trial functions here are the constant and the three coordinates.
 The weak matrix M has entries ∑ᵢ μᵢ Γᵢ(φₐ, φᵦ). Thus cᵀMc is the

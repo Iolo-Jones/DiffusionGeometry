@@ -26,6 +26,10 @@ class Tensor02SymSpace(BaseTensorSpace):
     """
 
     @property
+    def component_dim(self) -> int:
+        return self.dg.dim * (self.dg.dim + 1) // 2
+
+    @property
     def cdc_components(self) -> "np.ndarray":
         """
         Pointwise metric components for symmetric (0,2)-tensors.

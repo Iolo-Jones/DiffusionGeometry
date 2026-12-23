@@ -3,6 +3,7 @@ import pytest
 from opt_einsum import contract
 from threadpoolctl import threadpool_limits
 
+from diffusion_geometry import DiffusionGeometry
 from diffusion_geometry._array import _blas, integrate, map_blocks, map_rows
 from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_knn
 from diffusion_geometry.core.diffusion.diffusion_process import knn_graph
@@ -64,3 +65,31 @@ def test_nearest_neighbours_in_low_and_high_dimension(dim):
     np.testing.assert_allclose(np.take_along_axis(table, neighbours, 1), distances, atol=1e-6)
     with pytest.raises(ValueError):
         knn_graph(x[:9], 10)
+
+
+@pytest.mark.parametrize("spread", [0.05, 1e-6])
+def test_eigenbasis_finds_every_component(spread):
+    # Far apart clusters, each with a mode of zero energy.
+    rng = np.random.default_rng(4)
+    x = np.repeat(np.arange(20.0), 100)[:, None] + spread * rng.normal(size=(2000, 2))
+    dg = DiffusionGeometry.from_point_cloud(x, knn_kernel=12, n_function_basis=30)
+    centres = np.repeat(np.eye(20), 100, axis=0)
+    projection = dg.function_basis @ np.linalg.lstsq(dg.function_basis, centres, rcond=None)[0]
+    np.testing.assert_allclose(projection, centres, atol=1e-6)
+
+
+def test_neighbours_do_not_depend_on_the_origin():
+    x = np.random.default_rng(5).normal(size=(500, 20))
+    near, far = knn_graph(x, 10), knn_graph(x + 1e6, 10)
+    np.testing.assert_array_equal(near[1], far[1])
+    np.testing.assert_allclose(near[0], far[0], atol=1e-5)
+
+
+def test_integer_basis_equals_float_basis():
+    basis = np.random.default_rng(6).integers(0, 9, size=(20, 3)).astype(np.uint8)
+    edges = np.stack((np.arange(20), (np.arange(20) + 1) % 20))
+    weak = [
+        DiffusionGeometry.from_edges(edges, function_basis=u).laplacian(0).weak
+        for u in (basis, basis.astype(float))
+    ]
+    np.testing.assert_allclose(*weak)

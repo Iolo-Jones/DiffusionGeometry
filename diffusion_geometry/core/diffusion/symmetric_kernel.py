@@ -7,6 +7,7 @@ from diffusion_geometry._array import asarray, indices, is_torch
 from .diffusion_process import (
     build_symmetric_kernel_matrix,
     compute_eigenfunction_basis,
+    kernel_degrees,
 )
 
 
@@ -78,16 +79,6 @@ class SymmetricKernelConstructor:
             )
         return self._K_sym, self._row_sums
 
-    @property
-    def degrees(self):
-        if is_torch(self.kernel):
-            from .torch_ops import symmetric_degrees
-
-            if self._row_sums is None:
-                self._row_sums = symmetric_degrees(self.nbr_indices, self.kernel)
-            return self._row_sums
-        return self.symmetric_kernel_data[1]
-
     def resolve_measure(self, mu=None) -> np.ndarray:
         """
         Choose the measure for integrals over the sample.
@@ -105,7 +96,7 @@ class SymmetricKernelConstructor:
             Integration weights. Changing these leaves the walk P unchanged.
         """
         if isinstance(mu, str) and mu == "kernel":
-            degrees = self.degrees
+            degrees = kernel_degrees(self.kernel, self.nbr_indices)
             total = degrees.sum()
             if total <= 0:
                 raise ValueError("The kernel measure requires positive total mass.")

@@ -13,22 +13,6 @@ from diffusion_geometry._array import asarray, eigh, indices, to_numpy
 from .diffusion_process import cpu_neighbours
 
 
-def tune_bandwidth(entries, grid):
-    """Find the steepest log-log slope, differentiating only its endpoints."""
-    # Reduce contiguous rows of edges. Limit temporary storage to a block
-    # of grid points, instead of saving all 80 exponentials per edge.
-    edges = -entries.flatten()
-    with torch.no_grad():
-        block = max(1, (16 * 1024**2) // (edges.numel() * edges.element_size()))
-        averages = torch.cat([(edges / eps[:, None]).exp_().mean(1) for eps in grid.split(block)])
-        slopes = averages.log().diff() / grid.log().diff()
-        start = slopes.argmax()
-    pair = grid[start + torch.arange(2, device=grid.device)]
-    means = (edges / pair[:, None]).exp().mean(1)
-    slope = (means[1].log() - means[0].log()) / (pair[1].log() - pair[0].log())
-    return pair[0], 2 * slope
-
-
 def _native_search(x, k, block_size):
     """
     Distances and indices of the k nearest points, for a block of query rows at a time.
@@ -39,17 +23,22 @@ def _native_search(x, k, block_size):
     are then measured exactly, and the answer is certain if the k-th distance
     is below every remaining bound. Other queries fall back to direct differences.
     """
+    n, d = x.shape
+    count = min(n, 2 * k)
+    if block_size is None and n <= 512:
+        # Direct differences are cheap in a small batch, and need no check on the CPU.
+        table = torch.cdist(x, x, compute_mode="donot_use_mm_for_euclid_dist")
+        return table.topk(k, largest=False)
     if block_size is None:
-        # Keep the distance table within 64 MiB, down to a single query.
-        block_size = max(1, (64 * 1024**2) // (len(x) * x.element_size()))
+        # Keep the distance table and the candidates within 64 MiB, down to a single query.
+        width = max(n, count * d)
+        block_size = max(1, (64 * 1024**2) // (width * x.element_size()))
     if block_size <= 0:
         raise ValueError("knn_block_size must be positive")
-    n, d = x.shape
     # The median is a central point that far outliers cannot move.
     centred = x - x.median(0).values
     shrink = 1 - (d + 8) * torch.finfo(x.dtype).eps
     norms = shrink * (centred**2).sum(1)
-    count = min(n, 2 * k)
 
     def search(rows):
         queries = x[rows]
@@ -115,24 +104,6 @@ def neighbours(x, k, block_size=None, *, backend="native"):
         else:
             raise ValueError("Expected knn_backend='native' or 'keops'")
     return torch.linalg.vector_norm(x[:, None] - x[j], dim=-1), j
-
-
-def symmetric_degrees(j, p):
-    """Row sums of K = (P + Pᵀ)/2, including repeated neighbours."""
-    incoming = p.new_zeros(len(p)).index_add(0, j.flatten(), p.flatten())
-    return (p.sum(1) + incoming) / 2
-
-
-def symmetric_kernel(j, p):
-    """Sparse K = (P + Pᵀ)/2 and its row sums, as in build_symmetric_kernel_matrix."""
-    n = len(p)
-    i = torch.arange(n, device=p.device)[:, None].expand_as(j)
-    edges = torch.stack((i.flatten(), j.flatten()))
-    # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
-    entries = torch.cat((edges, edges.flip(0)), dim=1)
-    values = p.flatten().repeat(2) / 2
-    matrix = torch.sparse_coo_tensor(entries, values, (n, n), check_invariants=True)
-    return matrix.coalesce(), symmetric_degrees(j, p)
 
 
 def leading_eigenvectors(matrix, count, max_iterations=100):
