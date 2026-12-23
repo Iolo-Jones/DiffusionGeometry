@@ -94,22 +94,24 @@ additional peak tensor allocation. See the [training example](../TORCH.md).
 
 ## When does KeOps help?
 
-Run `python -m benchmarks.keops_neighbours` with the keops extra installed.
-For float32 points in three dimensions with 16 neighbours, the first
-KeOps call with a fresh compilation cache took 6.72 s on an AMD EPYC 9V74.
-The table shows medians of seven subsequent calls with PyTorch 2.10.0 and
-PyKeOps 2.3, on one Intel Xeon Gold 6326 thread and on a shared NVIDIA A10.
+KeOps helps on a GPU with tens of thousands of points or more in over four
+dimensions. Elsewhere the native search is as fast or faster. These are the
+fastest of three calls after warmup, for 32 neighbours of normal float32 points,
+with PyTorch 2.10.0 on a shared NVIDIA A10 and on four threads of an Intel Xeon
+Gold 6326. The distances agreed to 2 × 10⁻⁶.
 
-| Device | Points | Native torch | KeOps |
-|---|---:|---:|---:|
-| CPU | 4,096 | 108 ms | 52 ms |
-| CPU | 8,192 | 362 ms | 178 ms |
-| GPU | 8,192 | 17 ms | 9 ms |
-| GPU | 32,768 | 242 ms | 24 ms |
-| GPU | 100,000 | 2,256 ms | 91 ms |
+| Device | Dimension | Points | Native | KeOps |
+|---|---:|---:|---:|---:|
+| CPU | 3 | 10,000 | 22 ms | 66 ms |
+| CPU | 50 | 10,000 | 124 ms | 914 ms |
+| GPU | 3 | 100,000 | 142 ms | 263 ms |
+| GPU | 10 | 10,000 | 26 ms | 20 ms |
+| GPU | 10 | 100,000 | 2,262 ms | 287 ms |
+| GPU | 50 | 50,000 | 556 ms | 206 ms |
 
-The benchmark checks distance agreement. On CUDA the allocation counter
-tracks memory managed by torch, which may exclude KeOps allocations.
+The first call with a fresh cache compiles for several seconds. Run
+`python -m benchmarks.keops_neighbours` with the keops extra installed to
+compare them on your hardware.
 
 ## How long does a Hodge spectrum take?
 

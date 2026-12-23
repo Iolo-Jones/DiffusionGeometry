@@ -124,4 +124,5 @@ all pairs. For a fixed graph, reuse its indices instead of repeating search.
 
 The first call can compile a kernel. Use `python -m benchmarks.keops_neighbours`
 to measure the first call and subsequent calls separately. The native search
-remains the default. `knn_block_size` controls only native search.
+remains the default. KeOps is worth choosing on a GPU for tens of thousands of
+points or more in over four dimensions. `knn_block_size` controls only native search.
