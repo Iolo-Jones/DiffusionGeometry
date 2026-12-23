@@ -21,7 +21,8 @@ gradients. NumPy users do not need torch. See [TORCH.md](TORCH.md).
 ## Speed
 
 NumPy now shares blocks of points between threads, as many as BLAS uses.
-Set `OMP_NUM_THREADS` to limit them. Weak operators integrate products over
+Set `OMP_NUM_THREADS` to limit them, to at most the number of physical
+cores. Weak operators integrate products over
 the points first and combine the terms of a determinant afterwards.
 
 `compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`. The k×k
@@ -30,6 +31,46 @@ returns the array of determinants instead of a tuple.
 
 The up-Laplacian on k-forms with k > 1 no longer solves linear systems, so
 it works when Γ is singular.
+
+Neighbours come from a threaded tree in up to 8 dimensions and from brute force
+above that. The automatic choice in scikit-learn could be 30 times slower.
+
+The [benchmark](benchmarks/README.md#how-long-does-a-hodge-spectrum-take)
+compares versions, CPUs and a GPU.
+
+![Time for the spectrum of the Hodge Laplacian](benchmarks/hodge_spectrum.png)
+
+Custom code may need two changes. Your own tensor space should define
+`components(fields)` instead of `cdc_components`, which still reads the same.
+Your own carré du champ function now also receives an optional argument `rows`,
+the points at which to evaluate it.
+
+Weak operators are sums over the points. When the pointwise fields take more
+than 1 GiB, we compute them for one block of points at a time and add up the
+matrices. Memory then no longer grows with n times the square of the basis.
+
+A k-form in d dimensions has C(d, k) components. For data in many dimensions,
+do a principal component analysis first and pass the result:
+`from_point_cloud(x, immersion_coords=pca)`. The neighbours still use all of x.
+Coordinates that you pass are used as they are, whereas the default ones are first
+smoothed by one step of the walk.
+
+## Choosing the basis for forms
+
+When forms use as many functions as scalars do, which is the default, the
+divergence of some forms falls outside the basis. Its energy is missed, and
+the form looks nearly harmonic. On the unit sphere with 25 polynomials, eleven
+false eigenvalues appear below 0.4, although the true ones start at 2. They
+vanish with `n_coefficients=16`. Choose `n_coefficients` well below
+`n_function_basis` before counting harmonic forms.
+
+## Corrections
+
+- The automatic bandwidth depended on the units of the data. Shrinking a torus
+  by 100 made its first eigenvalue 200 times too small. Very dense samples were
+  affected too. Other results move by about 1%.
+- Integer function bases gave wrong Laplacians on graphs.
+- Neighbours in more than 8 dimensions lost accuracy far from the origin.
 
 ## Reproducible trial basis
 
@@ -91,6 +132,11 @@ reported eigenvalues. This solver checks that two representations of the
 same field give the same energy. Sparse inputs require diagonal mass.
 Calling `spectrum()` still gives the direct spectrum on the retained basis.
 
+The shift makes the solve stable when there are zero modes. It pays off on
+large sparse matrices, while small dense ones solve faster directly. Both
+methods return the same modes, so a shift cannot remove false harmonic forms.
+For those, see the choice of basis above.
+
 For small problems, `heat_flow(time=...)` smooths a field and
 `harmonic_projection(tol=...)` keeps its near-zero modes. Both compute
 a full dense spectrum. Choose the tolerance in a visible spectral gap.
@@ -98,8 +144,9 @@ a full dense spectrum. Choose the tolerance in a visible spectral gap.
 ## Local calculations on large graphs
 
 `SparseWalk.gamma(f, f, rows=[i])` measures local variation using only the
-neighbours of vertex i. `gamma2` needs two steps. The edge-list calculation
-also uses smaller temporary arrays and now handles decreases in unsigned data.
+neighbours of vertex i. `gamma2` needs two steps. On graphs
+Γ is a stack of matrix products, as it is for nearest neighbours. Unsigned data
+can now decrease along an edge.
 
 ## Circulation around triangles
 

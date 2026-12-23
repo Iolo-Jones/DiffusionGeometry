@@ -70,14 +70,21 @@ cloud just for this calculation. The constant trial needs no eigensolve.
 - Supplying an n × m `function_basis` bypasses the eigenproblem. With k
   neighbours, the weak function energy uses O(nkm) increments and an
   m × m output. Requesting `dg.cache.gamma_functions` explicitly stores
-  all n local m × m pairings.
+  all n local m × m pairings. Operators on forms use such fields too, but
+  compute them in blocks of points once they would take more than 1 GiB.
+- On the CPU, use at most one thread per physical core. SLURM may count each
+  hardware thread as a CPU, so set `OMP_NUM_THREADS` to half of these. With all
+  of them on a busy machine, the threads wait for each other and small problems
+  can take many times longer.
+- Eigenvalue problems with up to 512 unknowns are solved on the CPU, which is
+  faster for a single small matrix even counting the transfer.
 - High-degree monomials are nearly dependent, so `rcond` discards some of
   them. Orthonormalise such trials first, for example with
   `basis = torch.linalg.qr(monomials).Q * n**0.5`.
 - Without supplied trials, a fixed kernel uses sparse Chebyshev subspace
   iteration when n ≥ 3m, after numbering nearby points consecutively so that
-  the products read memory in order. It has no backward pass. A trainable kernel or
-  a larger requested fraction of modes uses dense `eigh`, with quadratic
+  the products read memory in order. It has no backward pass. A trainable
+  kernel or a larger requested fraction of modes uses dense `eigh`, with quadratic
   storage and cubic time. Individual eigenvectors have unstable gradients
   near repeated eigenvalues and can give NaN gradients on disconnected
   graphs. Supply trials for large differentiable models. To learn a signal
@@ -85,10 +92,7 @@ cloud just for this calculation. The constant trial needs no eigensolve.
 - On graphs, `from_edges` defaults to vertex indicators for both coordinates
   and trials. Supply both `immersion_coords` and `function_basis` to avoid
   dense identity matrices. For local Γ and Γ₂ use `SparseWalk` with a
-  sparse tensor and optional `rows`. For wide inputs, torch groups edges
-  by starting vertex and multiplies blocks of increments. This avoids
-  forming one full outer product per edge. `block_bytes` sets the switch
-  threshold, not a limit on all allocated memory. Torch sparse support varies
+  sparse tensor and optional `rows`. Torch sparse support varies
   by device and release, particularly backward through sparse products.
 - Direct spectra, heat flow and shifted solves act on dense retained trial
   spaces. On torch, requesting a subset of modes slices a dense spectrum.

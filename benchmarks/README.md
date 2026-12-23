@@ -52,31 +52,22 @@ largest error. Recovering λ from 1/(λ + θ) can lose precision when θ
 dwarfs λ. This example checks agreement, and leaves speed and optimal
 shift open. Iterative results can vary slightly between runs.
 
-## How much memory does a local pairing need?
+## How long does a local pairing take?
 
-Run `python -m benchmarks.graph_pairing`. On an AMD EPYC 9V74 with NumPy
-2.3.5, 4,000 vertices, eight steps per vertex and 16 float64 features,
-the edge list gave these medians over seven runs. Peak traced allocations
-were measured separately and exclude inputs.
+Run `python -m benchmarks.graph_pairing`. It uses 4,000 vertices with eight
+steps each. On four threads of an Intel Xeon Gold 6326 these were the medians
+of seven runs. Peak traced allocations include the 7.8 MiB result for 16
+features and exclude inputs.
 
-| Outer product budget | Time (ms) | Peak (MiB) |
+| Γ from a walk | Time (ms) | Peak (MiB) |
 |---|---:|---:|
-| 256 KiB | 31.4 | 9.9 |
-| 1 MiB | 27.5 | 10.8 |
-| 4 MiB | 33.7 | 15.0 |
-| 16 MiB | 44.3 | 31.5 |
-| One pass | 53.4 | 95.4 |
+| Scalar function, all vertices | 0.9 | 1.6 |
+| 16 features, all vertices | 14.4 | 22.9 |
+| 16 features, ten vertices | 0.3 | 0.1 |
 
-One product per edge costs 32,000 × 16² × 8 bytes before summation.
-The 1 MiB default bounds this temporary while keeping loop overhead low
-here. Cache size, memory bandwidth and feature count affect the trade-off.
-Set `block_bytes=None` to try one pass. Scalar inputs already fit in
-one block at every setting above.
-
-On the existing walk, replacing the per-row loop with grouped sums took
-all rows from 42 to 30 ms for 16 features and 34 to 0.45 ms for scalars.
-For ten rows with 16 features, setup cost increased time from 0.11 to
-0.18 ms. These timings describe one machine.
+Summing one outer product per edge took 42.6 ms for 16 features. We now cut
+the steps of each vertex into packs of equal size, and multiply two small
+matrices per pack.
 
 ## Computing a training loss on torch
 
@@ -88,12 +79,11 @@ the outputs and gradients agree.
 
 | Calculation | Time (ms) |
 |---|---:|
-| Pointwise kNN pairings followed by integration | 58.8 |
-| Integrate weighted increments directly | 39.3 |
-| Irregular edge list, all outer products | 811.4 |
-| Irregular edge list, grouped matrix products | 90.1 |
+| Pointwise kNN pairings followed by integration | 45.3 |
+| Integrate weighted increments directly | 26.9 |
+| Irregular edge list | 80.2 |
 
-Neighbour search took 101, 103 and 115 ms for blocks of 256, 1,024 and
+Neighbour search took 9, 11 and 8 ms for blocks of 256, 1,024 and
 4,096 queries. Expanding squared norms is fast but loses small distances
 to rounding in float32. The search uses it only to pick candidates, measures
 those directly, and falls back to direct differences where rounding could
@@ -120,3 +110,29 @@ PyKeOps 2.3, on one Intel Xeon Gold 6326 thread and on a shared NVIDIA A10.
 
 The benchmark checks distance agreement. On CUDA the allocation counter
 tracks memory managed by torch, which may exclude KeOps allocations.
+
+## How long does a Hodge spectrum take?
+
+![Time for the spectrum of the Hodge Laplacian](hodge_spectrum.png)
+
+Each curve times one spectrum from the points to all eigenvalues, on 0-, 1- and
+2-forms separately. The points sample a torus in R³ uniformly, with 32
+neighbours and 50 functions for scalars and forms. The basis holds either
+eigenfunctions, which we compute as part of the timing, or polynomials. The
+upper row of each pair shows time against the number of points, with stronger
+lines for more CPUs. The lower row shows time against the number of CPUs.
+
+- Times are the fastest of several runs, because other work on a shared machine
+  only adds time. On CPUs there were three rounds, or six with 1 and 4 CPUs. Each
+  round ran all versions in turn on the same CPUs. The A10 GPU had five runs.
+- CPU runs used an AMD EPYC 9654 node, shared with other jobs. Isolated spikes
+  are probably other work on the node.
+- A CPU is a hardware thread. The 64 CPUs were 32 physical cores, and ran 32
+  threads. With 64 threads on this busy node, torch typically took 10 to 90 times longer.
+- The bandwidth is fixed at 0.5, so that every version solves the same problem.
+  With 32 neighbours this truncates the kernel for large n. The figure measures
+  speed, and its eigenvalues are not estimates for the torus.
+- NumPy uses float64 and torch float32.
+
+Run `python -m benchmarks.hodge_spectrum numpy` (or `cpu`, `cuda`) for timings
+on your hardware. The measurements are in [hodge_spectrum.csv](hodge_spectrum.csv).
