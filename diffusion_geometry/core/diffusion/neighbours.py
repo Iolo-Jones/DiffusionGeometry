@@ -1,6 +1,7 @@
 """Nearest neighbours of every point, by the fastest search for the size and device of the data."""
 
 from importlib.util import find_spec
+from warnings import warn
 
 import numpy as np
 from scipy.spatial import KDTree
@@ -16,9 +17,10 @@ from diffusion_geometry._array import (
     to_numpy,
 )
 
-
-# From this many points on, KeOps repays the seconds it takes to compile on first use.
-KEOPS_POINTS = 50_000
+# From this many points on, comparing all pairs in blocks on a GPU takes over half a
+# second. A tree or KeOps is then up to ten times faster, which repays the half second
+# that KeOps needs to start.
+LARGE = 50_000
 
 
 def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32):
@@ -54,12 +56,12 @@ def knn_graph(data_matrix: np.ndarray, knn_kernel: int = 32):
 
     n, d = x.shape
     points = x.detach()
-    # A tree on the CPU beats comparing all pairs on the GPU for many points in
-    # low dimension, for example 0.2 s against 1.9 s for 100,000 points in 3D.
-    if not x.is_cuda or (d <= 4 and n >= 10_000):
+    if not x.is_cuda or (n >= LARGE and d <= 4):
         distances, nbrs = _cpu_search(to_numpy(points), k)
         distances, nbrs = asarray(distances, points), indices(nbrs, points)
-    elif n >= KEOPS_POINTS and find_spec("pykeops"):
+    elif n >= LARGE and d + 2 * k <= 128 and find_spec("pykeops"):
+        # Each query of KeOps holds d coordinates, k distances and k indices. With more
+        # than about 128 numbers it slows down sharply, by 17 times for k = 128.
         distances, nbrs = _keops_search(points, k)
     else:
         distances, nbrs = _gpu_search(points, k)
@@ -122,9 +124,14 @@ def _gpu_search(x, k):
 
 def _keops_search(x, k):
     """Compare all pairs of points in KeOps, which never stores the distance table."""
-    from pykeops.torch import LazyTensor
-
     x = x.contiguous()
-    squares = ((LazyTensor(x[:, None]) - LazyTensor(x[None])) ** 2).sum(-1)
-    nbrs = squares.argKmin(k, dim=1).reshape(len(x), k)
+    try:
+        from pykeops.torch import LazyTensor
+
+        squares = ((LazyTensor(x[:, None]) - LazyTensor(x[None])) ** 2).sum(-1)
+        nbrs = squares.argKmin(k, dim=1).reshape(len(x), k)
+    except Exception as error:
+        # Without a CUDA compiler, KeOps raises errors of several types.
+        warn(f"KeOps does not work here, so the neighbour search is slower: {error!r}")
+        return _gpu_search(x, k)
     return namespace(x).linalg.vector_norm(x[:, None] - x[nbrs], dim=-1), nbrs
