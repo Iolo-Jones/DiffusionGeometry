@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from diffusion_geometry._array import contract
 from diffusion_geometry.core import gamma_02
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
@@ -31,3 +32,14 @@ class Tensor02Space(BaseTensorSpace):
         Pointwise carré du champ components for (0,2)-tensors, Γ(dxᵢ ⊗ dxⱼ, dxₖ ⊗ dxₗ) = Γⁱᵏ(x) Γʲˡ(x).
         """
         return gamma_02(fields.gamma_coords)
+
+    def metric_apply(self, a_coeffs, b_coeffs) -> np.ndarray:
+        """
+        Pointwise g(A, B) = ∑ A_jk Γʲᴶ Γᵏᴷ B_JK, without the dim² × dim² matrices Γʲᴶ Γᵏᴷ.
+        """
+        shape, gamma = (self.dg.n, self.dg.dim, self.dg.dim), self.dg.cache.gamma_coords
+        a, b = (
+            self.wrap(coeffs).to_pointwise_basis().reshape(coeffs.shape[:-1] + shape)
+            for coeffs in (a_coeffs, b_coeffs)
+        )
+        return self.dg._regularise(contract("...pjk,pjJ,pkK,...pJK->...p", a, gamma, gamma, b))

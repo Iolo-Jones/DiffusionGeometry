@@ -17,6 +17,7 @@ from diffusion_geometry._array import (
     integrate,
     is_complex,
     is_torch,
+    map_rows,
     namespace,
     row_blocks,
     sqrt_nonnegative,
@@ -933,8 +934,16 @@ class DiffusionGeometry:
         if not 1 <= d <= self.dim:
             raise ValueError(f"The dimension must be between 1 and {self.dim}, but got {d}.")
         gamma = self.cache.gamma_coords
-        eigenvalues, vectors = namespace(gamma).linalg.eigh(gamma)
-        return eigenvalues[:, -d:], vectors[:, :, -d:]
+        xp = namespace(gamma)
+
+        def leading(rows):
+            values, vectors = xp.linalg.eigh(gamma[rows])
+            return xp.concatenate((values[:, None, -d:], vectors[:, :, -d:]), 1)
+
+        # On a GPU each matrix needs far more workspace than its own size, and one
+        # call for 50,000 of them fails. This width gives blocks of 4096 in float32.
+        pairs = map_rows(leading, self.n, 4096, gamma)
+        return pairs[:, 0], pairs[:, 1:]
 
     def second_fundamental_form(self, d: int) -> np.ndarray:
         """

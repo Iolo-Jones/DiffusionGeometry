@@ -99,22 +99,9 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
         Shape: [n1 * d_sym, n0]
     """
     _, _, d, n0 = hessian_matrix.shape
-    n1 = n_coefficients
-    sym_idx = indices(get_symmetric_basis_indices(d), u)  # (d_sym, 2)
-    d_sym = sym_idx.shape[0]
-    j1, j2 = sym_idx[:, 0], sym_idx[:, 1]
-
-    # Extract upper-triangular entries
-    hessian_matrix_sym = hessian_matrix[:, j1, j2, :]  # (n, d_sym, n0)
-
-    # Double off-diagonals to account for multiplicity in the weak formulation
-    weights = 1 + (j1 != j2)
-    hessian_matrix_sym = hessian_matrix_sym * weights[None, :, None]
-
-    # Contract to form weak matrix: integrate φ_i * H_sym[p,S,I] * μ_p
-    # ⟨ H(φ_I), φ_i dx_{S} ⟩ = ∫ φ_i H_{sym}(φ_I)_S dμ
-    # Shape: (n, d_sym, n0), (n, n1), (n) -> (n1, d_sym, n0)
-    # p: point index, S: symmetric basis index, I: input coeff index, i: test coeff index
-    H_sym = integrate("pSI,pi,p->iSI", hessian_matrix_sym, u[:, :n1], measure)
-
-    return H_sym.reshape(n1 * d_sym, n0)
+    j, k = indices(get_symmetric_basis_indices(d), u).T
+    # ⟨H(φ_I), φ_i dx_j ⊗ dx_k⟩ = ∫ φ_i H(φ_I)(∇x_j, ∇x_k) dμ
+    # p: point index, i: test coeff index, j, k: coordinate indices, I: input coeff index
+    weak = integrate("pi,pjkI,p->ijkI", u[:, :n_coefficients], hessian_matrix, measure)
+    # Off-diagonal entries of a symmetric tensor count twice.
+    return (weak[:, j, k] * (1 + (j != k))[:, None]).reshape(-1, n0)

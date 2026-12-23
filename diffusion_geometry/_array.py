@@ -170,15 +170,15 @@ def blas_threads():
     return max((lib.num_threads for lib in _blas().lib_controllers), default=1)
 
 
-def map_blocks(function, n, width, like):
+def map_blocks(function, n, width, like, limit=0):
     """
-    Yield function(rows) for each slice of row_blocks(n, width, like), in order.
+    Yield function(rows) for each slice of row_blocks(n, width, like, limit), in order.
 
     NumPy multiplies a stack of small matrices on a single core. We therefore share
     its blocks between as many threads as BLAS would use (see OMP_NUM_THREADS),
     with BLAS itself held to one. Torch already spreads each block over its threads.
     """
-    blocks = row_blocks(n, width, like)
+    blocks = row_blocks(n, width, like, limit)
     threads = 1 if len(blocks) <= 1 or is_torch(like) else blas_threads()
     if threads == 1:
         yield from map(function, blocks)
@@ -227,15 +227,12 @@ def integrate(equation, *factors):
     def integral(rows):
         return contract(equation, *(factor[rows] for factor in factors))
 
-    terms, output = equation.split("->")
-    sizes = {i: size for term, factor in zip(terms.split(","), factors)
-             for i, size in zip(term, factor.shape)}
-    output_bytes = math.prod(sizes[i] for i in output) * itemsize(like)
-    if output_bytes > 2 * 1024**2:
-        # Every block returns a whole output. When that is large, use fewer blocks
-        # one at a time, and leave the threads to BLAS.
-        return sum(map(integral, row_blocks(n, width, like, limit=output_bytes)))
-    return sum(map_blocks(integral, n, width, like))
+    # Every block returns a whole output, so its temporaries can be as large.
+    limit = math.prod(integral(slice(0, 0)).shape) * itemsize(like)
+    if len(row_blocks(n, width, like, limit)) < blas_threads():
+        # A few large blocks would leave threads idle, so BLAS shares out each one.
+        return sum(map(integral, row_blocks(n, width, like, limit)))
+    return sum(map_blocks(integral, n, width, like, limit))
 
 
 def itemsize(x):
