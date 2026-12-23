@@ -14,14 +14,11 @@ from scipy.special import comb
 
 from diffusion_geometry._array import asarray, eye, indices, namespace
 
-# from diffusion_geometry.src import basis_utils
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
 from diffusion_geometry.tensors.tensor02.tensor02 import Tensor02
 from diffusion_geometry.utils import basis_utils
 from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
-from diffusion_geometry.utils.batch_utils import _infer_batch_shape, compatible_batches
-
-# from .base import Tensor, compatible_batches, _infer_batch_shape, _from_pointwise_basis
+from diffusion_geometry.utils.batch_utils import compatible_batches
 
 
 if TYPE_CHECKING:
@@ -212,40 +209,6 @@ class Form(Tensor):
     Here J is a multi-index (ordered tuple of indices).
     """
 
-    def __init__(self, space: "FormSpace", coeffs: np.ndarray, degree: int):
-        from .form_space import FormSpace
-
-        if not isinstance(space, FormSpace):
-            raise TypeError(f"Form requires a FormSpace; got {type(space).__name__}.")
-        assert (
-            space.degree == degree
-        ), f"FormSpace degree mismatch: expected {space.degree}, got {degree}."
-
-        self._degree = degree
-        dg = space.dg
-        expected_size = dg.n_coefficients * int(comb(dg.dim, degree))
-        coeffs_arr, batch_shape = _infer_batch_shape(
-            coeffs, (expected_size,), name="Form"
-        )
-        super().__init__(space, coeffs_arr, rank=None, batch_shape=batch_shape)
-
-    def __repr__(self):
-        dg = self.dg
-        n_components = int(comb(dg.dim, self._degree))
-        return (
-            f"Form(space={self.space!r}, degree={self._degree}, shape={self.shape}, batch_shape={self.batch_shape}, "
-            f"components={n_components}, dg.n={dg.n}, dg.dim={dg.dim})"
-        )
-
-    # -------------------------------------------------------------------------
-    # Properties
-    # -------------------------------------------------------------------------
-
-    @property
-    def degree(self) -> int:
-        """Degree of the differential form."""
-        return self._degree
-
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
@@ -271,8 +234,7 @@ class Form(Tensor):
         Form
             The form object.
         """
-        space = dg.form_space(degree)
-        return space.wrap(coeffs)
+        return dg.form_space(degree).wrap(coeffs)
 
     @classmethod
     def from_pointwise_basis(

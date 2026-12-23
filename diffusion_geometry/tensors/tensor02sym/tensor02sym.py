@@ -10,9 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 from diffusion_geometry.utils.basis_utils import expand_symmetric_tensor_coeffs
-from diffusion_geometry.utils.batch_utils import _infer_batch_shape
 
 
 if TYPE_CHECKING:
@@ -30,46 +28,13 @@ class Tensor02Sym(Tensor):
     of symmetric products {φ_i (dx_j ⊗ dx_k + dx_k ⊗ dx_j)}.
     """
 
-    def __init__(self, space: "Tensor02SymSpace", coeffs: np.ndarray):
-        from .tensor02sym_space import Tensor02SymSpace
-
-        if not isinstance(space, Tensor02SymSpace):
-            raise TypeError(
-                "Tensor02Sym requires a Tensor02SymSpace; "
-                f"got {type(space).__name__}."
-            )
-
-        dg = space.dg
-        d = dg.dim
-        d_sym = d * (d + 1) // 2
-        expected_size = dg.n_coefficients * d_sym
-        coeffs_arr, batch_shape = _infer_batch_shape(
-            coeffs, (expected_size,), name="Tensor02Sym"
-        )
-        super().__init__(space, coeffs_arr, rank=2, batch_shape=batch_shape)
-
-    def __repr__(self):
-        return (
-            f"Tensor02Sym(space={self.space!r}, shape={self.shape}, batch_shape={self.batch_shape}, "
-            f"dg.n={self.dg.n}, dg.dim={self.dg.dim})"
-        )
-
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
 
-    @classmethod
-    def from_coeffs(cls, coeffs: np.ndarray, dg: "DiffusionGeometry") -> "Tensor02Sym":
-        """Create a symmetric (0,2)-tensor from coefficients."""
-        return dg.tensor02sym_space.wrap(coeffs)
-
-    @classmethod
-    def from_pointwise_basis(
-        cls, data: np.ndarray, dg: "DiffusionGeometry"
-    ) -> "Tensor02Sym":
-        """Construct a symmetric (0,2)-tensor from pointwise data."""
-        coeffs = _from_pointwise_basis(data, dg.tensor02sym_space)
-        return cls(dg.tensor02sym_space, coeffs)
+    @staticmethod
+    def _space_on(dg: "DiffusionGeometry") -> "Tensor02SymSpace":
+        return dg.tensor02sym_space
 
     # -------------------------------------------------------------------------
     # Properties

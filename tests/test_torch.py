@@ -73,7 +73,7 @@ def test_training_objective_gradcheck(device):
     def energy(x, width):
         basis = torch.cat((torch.ones_like(x), x), dim=1)
         dg = DG.from_point_cloud(x, fixed_bandwidth=width, function_basis=basis, knn_kernel=3)
-        f = Function.from_pointwise_basis(x[:, 0].sin(), dg, method="tikhonov", alpha=0.01)
+        f = Function.from_pointwise_basis(x[:, 0].sin(), dg, alpha=0.01)
         return dg.inner(f, dg.laplacian(0)(f))
 
     # Gradients from the CPU and GPU add up in either order, which changes the rounding.

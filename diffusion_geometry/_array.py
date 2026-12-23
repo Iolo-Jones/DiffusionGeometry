@@ -87,6 +87,17 @@ def eigh(matrix):
     return on_cpu(namespace(matrix).linalg.eigh, matrix)
 
 
+def pinv(gram, cutoff):
+    """Pseudo-inverse of a positive semidefinite matrix, dropping eigenvalues up to cutoff."""
+    if is_torch(gram):
+        # Differentiable even where the eigenvectors are not unique.
+        inverse = namespace(gram).linalg.pinv
+        return on_cpu(inverse, gram, atol=cutoff, rtol=0.0, hermitian=True)
+    values, vectors = np.linalg.eigh(gram)
+    keep = values > cutoff
+    return (vectors[:, keep] / values[keep]) @ vectors[:, keep].conj().T
+
+
 def eye(n, like):
     """Identity matrix with the dtype and device of like."""
     if is_torch(like):
@@ -101,17 +112,18 @@ def sqrt_nonnegative(x):
     return np.sqrt(np.maximum(x, 0))
 
 
-def promote_for_signal(matrix, signal):
-    """Torch matrix products require matching real or complex dtypes."""
-    if is_torch(signal) and signal.is_complex():
-        return matrix.to(signal.dtype)
-    return matrix
+def matmul(a, b):
+    """a @ b, where one factor may be real and the other complex."""
+    if is_torch(a):
+        dtype = namespace(a).promote_types(a.dtype, b.dtype)
+        a, b = a.to(dtype), b.to(dtype)
+    return a @ b
 
 
 def index_sum(values, index, n):
     """Sum the rows of values into n rows: out[i] = Σ values[e] over index[e] = i."""
     if is_torch(values):
-        return values.new_zeros((n,) + values.shape[1:]).index_add(0, index, values)
+        return zeros((n,) + values.shape[1:], values).index_add(0, index, values)
     # Row i of the matrix has a one for each e with index[e] = i.
     members = sparse.csr_matrix(
         (np.ones(len(index), values.dtype), (index, np.arange(len(index)))), (n, len(index))
@@ -229,11 +241,14 @@ def arange(n, like):
     return np.arange(n)
 
 
-def ones(n, like):
-    """n ones with the dtype and device of like."""
-    if is_torch(like):
-        return like.new_ones(n)
-    return np.ones(n, dtype=like.dtype)
+def ones(shape, like):
+    """Array of ones with the dtype and device of like."""
+    return like.new_ones(shape) if is_torch(like) else np.ones(shape, dtype=like.dtype)
+
+
+def zeros(shape, like):
+    """Array of zeros with the dtype and device of like."""
+    return like.new_zeros(shape) if is_torch(like) else np.zeros(shape, dtype=like.dtype)
 
 
 def repeat(x, counts):

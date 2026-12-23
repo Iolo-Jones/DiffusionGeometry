@@ -9,13 +9,9 @@ from diffusion_geometry._array import (
     eigh,
     eye,
     is_torch,
+    matmul,
     namespace,
     on_cpu,
-    promote_for_signal,
-)
-from diffusion_geometry.utils.batch_utils import (
-    _flatten_batch_dims,
-    _restore_batch_dims,
 )
 
 from .resolvent import ShiftedResolvent, _CheckedEnergy, _max_abs
@@ -458,11 +454,7 @@ class LinearOperator:
             tensor_obj.space == self.domain
         ), f"Input tensor belongs to {tensor_obj.space}, expected {self.domain}."
 
-        coeffs_flat, batch_shape = _flatten_batch_dims(tensor_obj.coeffs)
-        matrix = promote_for_signal(self.matrix, coeffs_flat)
-        result_flat = contract("bi,oi->bo", coeffs_flat, matrix)
-        result = _restore_batch_dims(result_flat, batch_shape)
-        return self.codomain.wrap(result)
+        return self.codomain.wrap(matmul(tensor_obj.coeffs, self.matrix.T))
 
 
 def zero(

@@ -21,8 +21,8 @@ from diffusion_geometry._array import (
     eye,
     is_complex,
     is_torch,
+    matmul,
     namespace,
-    promote_for_signal,
 )
 
 
@@ -224,15 +224,14 @@ class ShiftedResolvent(_CheckedEnergy):
         # One right side per column. Take inner products with Q, solve
         # (H + θI)y = Q*Gf, then lift u = Qy back to the original trials.
         columns = coefficients.reshape(-1, self.space.dim).T
-        weighted = promote_for_signal(self.gram, columns) @ columns
-        load = promote_for_signal(self.basis, columns).conj().T @ weighted
+        load = matmul(self.basis.conj().T, matmul(self.gram, columns))
         if is_complex(load) and not is_complex(self.reduced):
             # The factor is real, so solve for each part in its precision.
             real, imag = asarray(load.real, self.reduced), asarray(load.imag, self.reduced)
             solution = self._solve(real) + 1j * self._solve(imag)
         else:
             solution = self._solve(load)
-        lifted = promote_for_signal(self.basis, solution) @ solution
+        lifted = matmul(self.basis, solution)
         return self.space.wrap(lifted.T.reshape(coefficients.shape))
 
     def _lowest_modes(self, k):

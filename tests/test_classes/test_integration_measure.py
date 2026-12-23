@@ -5,7 +5,6 @@ from scipy import sparse
 
 from diffusion_geometry import DiffusionGeometry
 from diffusion_geometry.core import regularise_bandlimit
-from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 
 
 @pytest.mark.parametrize("kind", [
@@ -81,8 +80,6 @@ def test_constructor_bandlimit_and_prefix_use_selected_weights():
     residual = x - dg.immersion_coords
     np.testing.assert_allclose(u.T @ (dg.measure[:, None] * residual), 0, atol=1e-12)
     np.testing.assert_allclose(dg._regularise(dg.immersion_coords), dg.immersion_coords)
-    prefix = _from_pointwise_basis(x, dg.function_space, basis_count=1)
-    np.testing.assert_allclose(prefix, [1.25])
     q = dg.function_space.orthonormal_basis
     np.testing.assert_allclose(q.T @ dg.function_space.gram @ q, np.eye(2), atol=1e-12)
 

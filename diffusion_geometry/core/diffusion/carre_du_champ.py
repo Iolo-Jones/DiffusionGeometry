@@ -1,5 +1,3 @@
-# from .basis_utils import get_wedge_basis_indices, get_symmetric_basis_indices
-import numpy as np
 from opt_einsum import contract
 
 from diffusion_geometry._array import (
@@ -7,7 +5,6 @@ from diffusion_geometry._array import (
     asarray,
     index_sum,
     indices,
-    is_torch,
     map_blocks,
     map_rows,
     namespace,

@@ -10,14 +10,15 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
+from scipy import linalg
 
-from diffusion_geometry._array import asarray, is_torch, namespace
+from diffusion_geometry._array import is_torch, namespace
 from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
+
+from .direct_sum_element import DirectSumElement
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
-
-    from .direct_sum_element import DirectSumElement
 
 
 class DirectSumSpace(BaseTensorSpace):
@@ -28,6 +29,8 @@ class DirectSumSpace(BaseTensorSpace):
     are tuples of elements from the constituent spaces. Coefficients
     are concatenated along the last axis.
     """
+
+    element = DirectSumElement
 
     # -------------------------------------------------------------------------
     # Construction
@@ -71,136 +74,57 @@ class DirectSumSpace(BaseTensorSpace):
         return tuple(slices)
 
     # -------------------------------------------------------------------------
-    # Block diagonal helpers
-    # -------------------------------------------------------------------------
-
-    # -------------------------------------------------------------------------
-    # Block diagonal helpers
-    # -------------------------------------------------------------------------
-
-    def _block_diag_pointwise(self, matrices: Sequence[np.ndarray]) -> np.ndarray:
-        """
-        Combine pointwise matrices from each summand into a single block-diagonal pointwise matrix.
-        """
-        assert matrices, "Direct sum with no summands"
-        n = matrices[0].shape[0]
-        total = self.dim
-        if is_torch(matrices[0]):
-            result = matrices[0].new_zeros(n, total, total)
-        else:
-            dtype = np.result_type(*(matrix.dtype for matrix in matrices))
-            result = np.zeros((n, total, total), dtype=dtype)
-        offset = 0
-        for matrix, space in zip(matrices, self._spaces):
-            size = space.dim
-            result[:, offset : offset + size, offset : offset + size] = matrix
-            offset += size
-        return result
-
-    def _block_diag(self, matrices: Sequence[np.ndarray]) -> np.ndarray:
-        """
-        Combine matrices from each summand into a single block-diagonal matrix.
-        """
-        assert matrices, "Direct sum with no summands"
-        total = self.dim
-        if is_torch(matrices[0]):
-            return namespace(matrices[0]).block_diag(*matrices)
-        dtype = np.result_type(*(matrix.dtype for matrix in matrices))
-        result = np.zeros((total, total), dtype=dtype)
-        offset = 0
-        for matrix, space in zip(matrices, self._spaces):
-            size = space.dim
-            result[offset : offset + size, offset : offset + size] = matrix
-            offset += size
-        return result
-
-    # -------------------------------------------------------------------------
     # Metric and Gram matrix
     # -------------------------------------------------------------------------
+
+    def _block_diag(self, name: str) -> np.ndarray:
+        """Block-diagonal matrix with the named matrix of each summand as a block."""
+        blocks = [getattr(space, name) for space in self._spaces]
+        library = namespace(blocks[0]) if is_torch(blocks[0]) else linalg
+        return library.block_diag(*blocks)
 
     @cached_property
     def gram(self) -> np.ndarray:
         """
         Block-diagonal Gram matrix, where each block is the Gram matrix of a summand space.
         """
-        grams = [space.gram for space in self._spaces]
-        return self._block_diag(grams)
+        return self._block_diag("gram")
+
+    @cached_property
+    def gram_inv(self) -> np.ndarray:
+        """Pseudoinverse of the block-diagonal Gram matrix."""
+        return self._block_diag("gram_inv")
+
+    @cached_property
+    def orthonormal_basis(self) -> np.ndarray:
+        """The combined orthonormal basis for the direct sum space."""
+        return self._block_diag("orthonormal_basis")
 
     def metric_apply(self, a_coeffs: np.ndarray, b_coeffs: np.ndarray) -> np.ndarray:
         """
         Apply the metric to two direct sum elements by summing the metric contributions
         from each individual tensor component.
         """
-        a_arr = asarray(a_coeffs)
-        b_arr = asarray(b_coeffs)
-        parts_a = self.split_coeffs(a_arr)
-        parts_b = self.split_coeffs(b_arr)
-        result = None
-        for space, a_part, b_part in zip(self._spaces, parts_a, parts_b):
-            term = space.metric_apply(a_part, b_part)
-            result = term if result is None else result + term
-        assert result is not None, "DirectSumSpace must contain at least one summand"
-        return result
-
-    @cached_property
-    def gram_inv(self) -> np.ndarray:
-        """Pseudoinverse of the block-diagonal Gram matrix."""
-        inverses = [space.gram_inv for space in self._spaces]
-        return self._block_diag(inverses)
-
-    @cached_property
-    def orthonormal_basis(self) -> np.ndarray:
-        """The combined orthonormal basis for the direct sum space."""
-        bases = [space.orthonormal_basis for space in self._spaces]
-        if is_torch(bases[0]):
-            return namespace(bases[0]).block_diag(*bases)
-        total = self.dim
-        widths = [basis.shape[1] for basis in bases]
-        total_width = sum(widths)
-        if total_width == 0:
-            dtype = np.result_type(*(basis.dtype for basis in bases))
-            return np.zeros((total, 0), dtype=dtype)
-        dtype = np.result_type(*(basis.dtype for basis in bases))
-        result = np.zeros((total, total_width), dtype=dtype)
-        row_offset = 0
-        col_offset = 0
-        for space, basis, width in zip(self._spaces, bases, widths):
-            rows = space.dim
-            if width:
-                result[
-                    row_offset : row_offset + rows, col_offset : col_offset + width
-                ] = basis
-                col_offset += width
-            row_offset += rows
-        return result
+        parts = zip(self._spaces, self.split_coeffs(a_coeffs), self.split_coeffs(b_coeffs))
+        return sum(space.metric_apply(a, b) for space, a, b in parts)
 
     # -------------------------------------------------------------------------
-    # Wrapping and packing
+    # Packing
     # -------------------------------------------------------------------------
-
-    def wrap(self, coeffs: np.ndarray) -> "DirectSumElement":
-        """Wrap a coefficient array into a DirectSumElement."""
-        from .direct_sum_element import DirectSumElement
-
-        return DirectSumElement(self, coeffs)
 
     def pack(self, *tensors) -> "DirectSumElement":
+        """Combine one tensor for each summand, with equal batch shapes, into an element."""
         assert len(tensors) == len(
             self._spaces
         ), f"Expected {len(self._spaces)} tensors, received {len(tensors)}"
-        assert tensors, "Direct sum requires at least one tensor to pack"
-        batch_shape = tensors[0].coeffs.shape[:-1]
-        parts = []
-        for space, tensor in zip(self._spaces, tensors):
-            # space.validate_tensor(tensor) # Removed as validate_tensor is deprecated
-            assert (
-                tensor.coeffs.shape[:-1] == batch_shape
-            ), "Tensors must share the same batch shape"
-            parts.append(asarray(tensor.coeffs))
-        coeffs = namespace(parts[0]).concatenate(parts, axis=-1)
-        return self.wrap(coeffs)
+        parts = [tensor.coeffs for tensor in tensors]
+        assert all(
+            part.shape[:-1] == parts[0].shape[:-1] for part in parts
+        ), "Tensors must share the same batch shape"
+        return self.wrap(namespace(parts[0]).concatenate(parts, axis=-1))
 
     def split_coeffs(self, coeffs: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Split coefficients of the direct sum into those of each summand."""
         return tuple(coeffs[..., sl] for sl in self._coeff_slices)
 
     # -------------------------------------------------------------------------
@@ -223,6 +147,4 @@ class DirectSumSpace(BaseTensorSpace):
 
     def __repr__(self) -> str:
         parts = ", ".join(space.__class__.__name__ for space in self._spaces)
-        return (
-            f"DirectSumSpace(spaces=[{parts}], dim={self.dim})"
-        )
+        return f"DirectSumSpace(spaces=[{parts}], dim={self.dim})"

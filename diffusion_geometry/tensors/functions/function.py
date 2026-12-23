@@ -10,13 +10,9 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from diffusion_geometry._array import asarray, namespace
+from diffusion_geometry._array import asarray, ones
 from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-from diffusion_geometry.utils.basis_conversions import (
-    _from_pointwise_basis,
-    _to_pointwise_basis,
-)
-from diffusion_geometry.utils.batch_utils import _infer_batch_shape
+from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
@@ -33,42 +29,13 @@ class Function(Tensor):
     coefficient functions {φ_i}.
     """
 
-    def __init__(self, space: "FunctionSpace", coeffs: np.ndarray):
-        from .function_space import FunctionSpace
-
-        if not isinstance(space, FunctionSpace):
-            raise TypeError(
-                "Function requires a FunctionSpace; " f"got {type(space).__name__}."
-            )
-
-        coeffs_arr, batch_shape = _infer_batch_shape(
-            coeffs, (space.dg.n_function_basis,), name="Function"
-        )
-        super().__init__(space, coeffs_arr, rank=None, batch_shape=batch_shape)
-
-    def __repr__(self):
-        return (
-            f"Function(space={self.space!r}, shape={self.shape}, "
-            f"batch_shape={self.batch_shape}, dg.n={self.dg.n}, dg.dim={self.dg.dim})"
-        )
-
-    # -------------------------------------------------------------------------
-    # Properties
-    # -------------------------------------------------------------------------
-
-    @property
-    def degree(self) -> int:
-        """Return the differential form degree (0 for functions)."""
-        return 0
-
     # -------------------------------------------------------------------------
     # Factory methods
     # -------------------------------------------------------------------------
 
-    @classmethod
-    def from_coeffs(cls, coeffs: np.ndarray, dg: "DiffusionGeometry") -> "Function":
-        """Create a function from coefficients in the basis {φ_i}."""
-        return dg.function_space.wrap(coeffs)
+    @staticmethod
+    def _space_on(dg: "DiffusionGeometry") -> "FunctionSpace":
+        return dg.function_space
 
     @classmethod
     def from_pointwise_basis(
@@ -76,16 +43,13 @@ class Function(Tensor):
         data: np.ndarray,
         dg: "DiffusionGeometry",
         *,
-        method="cutoff",
-        cutoff=None,
-        alpha=None,
+        alpha: float | None = None,
     ) -> "Function":
         """
         Fit sample values f by a linear combination ∑ᵢ cᵢ φᵢ.
 
         The fit measures squared error with the integration weights of dg.
-        With a single constant basis function, ordinary least squares gives
-        the weighted mean of the observations.
+        A single constant basis function gives their weighted mean.
 
         Parameters
         ----------
@@ -93,14 +57,9 @@ class Function(Tensor):
             One function value per sample point, or a batch of such signals.
         dg : DiffusionGeometry
             Geometry supplying the n sample weights and the basis {φᵢ}.
-        method : {"cutoff", "tikhonov", "direct"}
-            Cutoff omits poorly resolved directions in the basis.
-            Tikhonov adds α‖c‖² to the squared error. Direct fits all
-            directions and requires linearly independent basis functions.
-        cutoff : float, optional
-            Keep Gram eigenvalues above this threshold (default dg.rcond).
         alpha : float, optional
-            Positive coefficient penalty required for Tikhonov.
+            Add the Tikhonov penalty α‖c‖² to the squared error, for α > 0. By
+            default we omit directions whose Gram eigenvalue is at most dg.rcond.
 
         Returns
         -------
@@ -114,33 +73,8 @@ class Function(Tensor):
         ), f"Function data must have last dimension {dg.n}, got {data.shape}"
 
         # The shared fitting routine treats a scalar as a field with one component.
-        coeffs = _from_pointwise_basis(
-            data[..., None], dg.function_space, method=method, cutoff=cutoff, alpha=alpha
-        )
+        coeffs = _from_pointwise_basis(data[..., None], dg.function_space, alpha)
         return dg.function_space.wrap(coeffs)
-
-    # -------------------------------------------------------------------------
-    # Basis conversion
-    # -------------------------------------------------------------------------
-
-    def to_pointwise_basis(self) -> np.ndarray:
-        """
-        Convert to pointwise function values at sample points.
-
-        Returns
-        -------
-        ndarray
-            Array of function values at sample points.
-            Shape: batch_shape + (dg.n,)
-        """
-        if self._data_cache is None:
-            # We treat the function values as having a component dimension of 1
-            # to be compatible with the shared helper _to_pointwise_basis.
-            # The helper returns shape (..., n * 1), which is equivalent to (..., n).
-            self._data_cache = _to_pointwise_basis(
-                self.coeffs, self.space, basis_count=self.dg.n_function_basis
-            )
-        return self._data_cache
 
     # -------------------------------------------------------------------------
     # Ambient space action
@@ -154,50 +88,22 @@ class Function(Tensor):
     # Arithmetic
     # -------------------------------------------------------------------------
 
-    def _constant_from_batch_scalars(
-        self, scalars: np.ndarray, batch_shape: tuple[int, ...]
-    ) -> "Function":
-        """Construct a constant function batch from scalar batch values."""
-        constant_data = namespace(scalars).broadcast_to(
-            scalars[..., np.newaxis], batch_shape + (self.dg.n,)
-        )
-        return Function.from_pointwise_basis(constant_data, self.dg)
+    def _constant(self, scalars: np.ndarray) -> "Function":
+        """The constant functions with the given values, of shape (..., 1)."""
+        one = self.dg.function(ones(self.dg.n, self.dg.function_basis))
+        return self.space.wrap(scalars * one.coeffs)
 
     def __add__(self, other):
-        """
-        Add a function or numeric batch-wise constants.
-
-        Parameters
-        ----------
-        other : Function, scalar, or array-like
-            The object to add.
-
-        Returns
-        -------
-        Function
-            The resulting sum.
-        """
-        batch_scalars = self._broadcast_batch_scalars(other)
-        if batch_scalars is not None:
-            scalars, target_batch_shape = batch_scalars
-            other_function = self._constant_from_batch_scalars(
-                scalars, target_batch_shape
-            )
-            coeffs = self._broadcast_coeffs_to_batch(target_batch_shape)
-            return self.space.wrap(coeffs + other_function.coeffs)
+        """Add a function, a constant, or one constant per batch element."""
+        scalars = self._batch_scalars(other)
+        if scalars is not None:
+            other = self._constant(scalars)
         return super().__add__(other)
 
     def __rtruediv__(self, other):
-        """
-        Divide numeric batch-wise constants by this function.
-        """
-        batch_scalars = self._broadcast_batch_scalars(other)
-        if batch_scalars is None:
-            return NotImplemented
-
-        scalars, target_batch_shape = batch_scalars
-        numerator = self._constant_from_batch_scalars(scalars, target_batch_shape)
-        return numerator / self
+        """Divide a constant, or one constant per batch element, by this function."""
+        scalars = self._batch_scalars(other)
+        return NotImplemented if scalars is None else self._constant(scalars) / self
 
     def __pow__(self, other):
         """
@@ -214,9 +120,7 @@ class Function(Tensor):
             The resulting function fᵖ.
         """
         if np.isscalar(other):
-            data = self.to_pointwise_basis()
-            powered_data = data ** other
-            return Function.from_pointwise_basis(powered_data, self.dg)
+            return self.dg.function(self.to_pointwise_basis() ** other)
         return NotImplemented
 
     # -------------------------------------------------------------------------
