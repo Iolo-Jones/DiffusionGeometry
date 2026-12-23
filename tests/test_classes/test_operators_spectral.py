@@ -235,6 +235,27 @@ def test_sparse_operators_stay_sparse(monkeypatch):
         (-1 * op).shifted_resolvent(shift=0.1)
 
 
+@pytest.mark.parametrize("phase", [0, 0.3j])
+@pytest.mark.parametrize("k", [1, 5, 6])
+def test_sparse_operators_with_complex_fields_and_all_modes(phase, k):
+    from scipy import sparse
+
+    # A path with a phase on each edge is Hermitian.
+    step = sparse.diags([np.full(5, -1 + phase)], [1], shape=(6, 6))
+    energy = (2 * sparse.eye(6) + step + step.conj().T).tocsc()
+    mass = np.linspace(1, 2, 6)
+    op, dense = _weak_on_points(mass, energy), _weak_on_points(mass, energy.toarray())
+    resolvent = op.shifted_resolvent(shift=0.1)
+
+    values, modes = resolvent.spectrum(k)
+    np.testing.assert_allclose(values, dense.spectrum(eigvals_only=True)[:k], atol=1e-10)
+    c = modes.coeffs
+    np.testing.assert_allclose(c.conj() * mass @ c.T, np.eye(k), atol=1e-10)
+    f = np.arange(6) + 1j * np.arange(6)[::-1]
+    u = resolvent(op.domain.wrap(f)).coeffs
+    np.testing.assert_allclose(energy @ u + 0.1 * mass * u, mass * f, atol=1e-10)
+
+
 def test_shifted_form_laplacian(setup_geom):
     op = setup_geom.laplacian(1)
     values = op.shifted_resolvent(shift=0.2).spectrum(1, eigvals_only=True)

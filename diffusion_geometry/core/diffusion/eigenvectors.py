@@ -11,15 +11,32 @@ from scipy.sparse.csgraph import reverse_cuthill_mckee
 from diffusion_geometry._array import eigh, indices, to_numpy
 
 
+def chebyshev_filter(matrix, block, low, degree):
+    """
+    Apply the Chebyshev polynomial T_m of the given degree m to a symmetric matrix A,
+    and return T_m(ℓ(A)) X for a block X, where ℓ maps [-1, low] to [-1, 1].
+
+    T_m stays within [-1, 1] on that interval and grows quickly outside it, so this
+    amplifies the eigenvectors of A with eigenvalues above low. The recurrence
+    T_{j+1}(x) = 2x T_j(x) − T_{j−1}(x) needs m products with A and no other matrix.
+    Each product uses the last, so they must run in order, but torch shares every
+    one between its threads or runs it on the GPU.
+    """
+    centre, radius = (low - 1) / 2, (low + 1) / 2
+    previous, block = block, (matrix @ block - centre * block) / radius
+    for _ in range(degree - 1):
+        previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
+    return block
+
+
 def leading_eigenvectors(matrix, count, max_iterations=100):
     """
     Eigenvectors of the largest eigenvalues of a sparse symmetric matrix
     with spectrum in [-1, 1], largest first.
 
-    Chebyshev polynomials stay within [-1, 1] on an interval and grow quickly
-    outside it. Applying one that is small on the unwanted interval [-1, low]
-    amplifies the leading modes in a block of vectors, using only products
-    with the matrix. Diagonalising the matrix on the block then improves low.
+    This is subspace iteration with a Chebyshev filter. Each step amplifies the leading
+    modes in a block of vectors, makes the block orthonormal, and diagonalises the
+    matrix on its span. The smallest eigenvalue found there becomes the next low.
     """
     n, eps = len(matrix), torch.finfo(matrix.dtype).eps
     # Spare vectors separate the last wanted mode from the unwanted ones.
@@ -29,14 +46,9 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     block = torch.randn(n, width, generator=generator, dtype=matrix.dtype, device=matrix.device)
     low, error = 0.0, math.inf
     for _ in range(max_iterations):
-        # Map [-1, low] to [-1, 1]. Choose the degree to amplify eigenvalue 1
-        # by 1/√eps, which keeps the block well conditioned.
-        centre, radius = (low - 1) / 2, (low + 1) / 2
-        degree = max(2, int(math.acosh(eps**-0.5) / math.acosh((1 - centre) / radius)))
-        previous, block = block, (matrix @ block - centre * block) / radius
-        for _ in range(degree - 1):
-            previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
-        block = torch.linalg.qr(block).Q
+        # Amplify eigenvalue 1 by T_m(ℓ(1)) = 1/√eps, which keeps the block well conditioned.
+        degree = max(2, int(math.acosh(eps**-0.5) / math.acosh((3 - low) / (1 + low))))
+        block = torch.linalg.qr(chebyshev_filter(matrix, block, low, degree)).Q
         image = matrix @ block
         values, rotation = eigh(block.T @ image)
         block, image = block @ rotation, image @ rotation

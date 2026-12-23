@@ -5,7 +5,7 @@ from scipy import linalg, sparse
 from scipy.sparse.linalg import LinearOperator as MatrixFree
 from scipy.sparse.linalg import eigsh, splu
 
-from diffusion_geometry._array import eye, is_torch, matmul, namespace
+from diffusion_geometry._array import eigh, eye, is_complex, is_torch, matmul, namespace
 
 
 def _sparse_trials(space):
@@ -30,7 +30,14 @@ def _sparse_solver(matrix):
     # The pivots have the same signs as the eigenvalues.
     if not (factor.U.diagonal().real > 0).all():
         raise np.linalg.LinAlgError("Matrix is not positive definite")
-    return factor.solve
+
+    def solve(load):
+        # A real factor only accepts real loads.
+        if is_complex(load) and not is_complex(matrix):
+            return factor.solve(load.real) + 1j * factor.solve(load.imag)
+        return factor.solve(load)
+
+    return solve
 
 
 def _dense_solver(matrix):
@@ -120,16 +127,19 @@ class ShiftedResolvent:
         n = self._basis.shape[1]
         if not 1 <= k <= n:
             raise ValueError(f"k must be between 1 and the number of retained directions ({n}).")
-        if sparse.issparse(self._basis):
+        if not sparse.issparse(self._basis):
+            values, vectors = self._operator._eigensystem
+        elif k >= n - 1:
+            # The iteration needs k < n − 1.
+            values, vectors = eigh(self._reduced.toarray())
+        else:
             inverse = MatrixFree((n, n), self._solve, dtype=self._reduced.dtype)
             # A fixed start gives the same modes every time.
             start = np.random.default_rng(0).standard_normal(n)
             values, vectors = eigsh(self._reduced, k, sigma=-self.shift, OPinv=inverse, v0=start)
             order = values.argsort()
             values, vectors = values[order], vectors[:, order]
-        else:
-            values, vectors = self._operator._eigensystem
-            values, vectors = values[:k], vectors[:, :k]
+        values, vectors = values[:k], vectors[:, :k]
         if eigvals_only:
             return values
         return values, self.space.wrap(matmul(self._basis, vectors).T)
