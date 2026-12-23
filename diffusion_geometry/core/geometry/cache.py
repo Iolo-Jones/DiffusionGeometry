@@ -5,7 +5,12 @@ import numpy as np
 
 from diffusion_geometry import operators
 from diffusion_geometry._array import namespace
-from diffusion_geometry.core import ImmersedMarkovTriple, compound_matrix
+from diffusion_geometry.core import (
+    ImmersedMarkovTriple,
+    TangentialCarreDuChamp,
+    compound_matrix,
+    tangent_frame,
+)
 
 from .geometry_engine import GeometryEngine
 
@@ -172,3 +177,38 @@ class DiffusionGeometryCache(GeometryEngine):
             cdc=self.triple.cdc,
         )
         return self.triple.regularise(hess)
+
+    @cache_by_degree
+    def tangent_frame(self, d: int) -> tuple:
+        """
+        The d leading eigenvalues and eigenvectors of Γ(x_i, x_j).
+        Shapes: [n, d] and [n, dim, d]
+        """
+        cdc = self.triple._cdc
+        if isinstance(cdc, TangentialCarreDuChamp):
+            # Every eigenvalue is 1, so we reuse the frame that Γ was built from.
+            if d != cdc.frame.shape[2]:
+                raise ValueError(
+                    f"This geometry has tangent_dim={cdc.frame.shape[2]}, but got {d}."
+                )
+            return self.xp.ones_like(cdc.frame[:, 0]), cdc.frame
+        return tangent_frame(self.gamma_coords, d)
+
+    @cache_by_degree
+    def second_fundamental_form(self, d: int) -> np.ndarray:
+        """
+        Second fundamental form α(e_i, e_j) in the frame tangent_frame(d).
+        Shape: [n, d, d, dim]
+        """
+        eigenvalues, frame = self.tangent_frame(d)
+        alpha = operators.second_fundamental_form(
+            self.triple.immersion_coords,
+            self.gamma_coords_regularised,
+            frame,
+            cdc=self.triple.cdc,
+            regularise=self.triple.regularise,
+        )
+        # Diffusion finds Γ up to a constant. The leading eigenvalues should average
+        # to one, and the Hessian is quadratic in Γ.
+        scale = self.xp.quantile(eigenvalues.mean(1), 0.5)
+        return alpha / scale**2

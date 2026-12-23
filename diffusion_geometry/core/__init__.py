@@ -15,7 +15,9 @@ from .diffusion import (
     ImmersedMarkovTriple,
     regularise_bandlimit,
     regularise_diffusion,
-    SymmetricKernelConstructor
+    SymmetricKernelConstructor,
+    TangentialCarreDuChamp,
+    tangent_frame,
 )
 
 from .geometry import (DiffusionGeometry, DiffusionGeometryCache)
@@ -39,6 +41,8 @@ __all__ = [
     "regularise_bandlimit",
     "regularise_diffusion",
     "SymmetricKernelConstructor",
+    "TangentialCarreDuChamp",
+    "tangent_frame",
     "DiffusionGeometry",
     "DiffusionGeometryCache"
 ]

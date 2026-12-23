@@ -9,6 +9,7 @@ from .differential_operators import (
     levi_civita_02_weak,
     levi_civita_11_weak,
     lie_bracket_weak,
+    second_fundamental_form,
 )
 
 from .types import (
@@ -32,6 +33,7 @@ __all__ = [
     "levi_civita_02_weak",
     "levi_civita_11_weak",
     "lie_bracket_weak",
+    "second_fundamental_form",
     "BilinearOperator",
     "block",
     "hstack",

@@ -2,6 +2,8 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from .tangent import TangentialCarreDuChamp
+
 
 class MarkovTriple:
     """
@@ -123,3 +125,16 @@ class ImmersedMarkovTriple(MarkovTriple):
         self.data_matrix = data_matrix
         self.energy = energy
         self.dim = self.immersion_coords.shape[1]
+
+    def tangential(self, d: int) -> "ImmersedMarkovTriple":
+        """The same triple with Γ replaced by :class:`TangentialCarreDuChamp`."""
+        cdc = TangentialCarreDuChamp(self._cdc, self.immersion_coords, d)
+        return ImmersedMarkovTriple(
+            function_basis=self.function_basis,
+            measure=self.measure,
+            carre_du_champ=cdc,
+            immersion_coords=self.immersion_coords,
+            data_matrix=self.data_matrix,
+            regularise=self._regularise,
+            energy=cdc.energy,
+        )

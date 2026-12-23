@@ -31,6 +31,30 @@ returns the array of determinants instead of a tuple.
 The up-Laplacian on k-forms with k > 1 no longer solves linear systems, so
 it works when Γ is singular.
 
+## Curvature from the immersion
+
+`scalar_curvature(d)` computes the scalar curvature of a d-dimensional
+manifold from its second fundamental form and the Gauss equation, as in
+[Manifold Diffusion Geometry](https://arxiv.org/abs/2411.04100). On a surface
+it is twice the Gaussian curvature. `second_fundamental_form(d)` and
+`gauss_curvature_tensor(d)` give the tensors in the frame `tangent_frame(d)`.
+
+Pass `tangent_dim=d` to any constructor to project Γ onto the estimated
+tangent spaces. The leading eigenvalues of Γ(xᵢ, xⱼ) are then exactly 1.
+On a random sample they otherwise vary from point to point, and the
+connection sees this noise as curvature. If you use `sectional_curvature`,
+raise `rcond` to about 0.2 as well. Projecting alone can make it worse.
+
+Median error of the Gaussian curvature on 1000 random points, 100 functions,
+mean of 3 samples:
+
+| | sphere, K = 1 | torus, −1 ≤ K ≤ 1/3 | flat square |
+|---|---|---|---|
+| `scalar_curvature(2) / 2` | 0.15 | 0.11 | 0.00 |
+| the same, `tangent_dim=2` | 0.09 | 0.10 | 0.00 |
+| `sectional_curvature`, exact frame | 0.99 | 0.22 | 1.18 |
+| the same, `tangent_dim=2, rcond=0.2` | 0.22 | 0.05 | 0.00 |
+
 ## Reproducible trial basis
 
 Building a geometry twice from the same points now gives the same trial

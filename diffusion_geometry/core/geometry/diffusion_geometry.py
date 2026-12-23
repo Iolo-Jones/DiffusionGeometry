@@ -70,7 +70,15 @@ class DiffusionGeometry:
             - n_coefficients (int, optional): Number of coefficients for tensor expansions.
               Defaults to n_function_basis.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
+            - tangent_dim (int, optional): Dimension d of the manifold. Projects
+              Γ onto the estimated d-dimensional tangent spaces, which removes
+              most of the noise in the metric. See TangentialCarreDuChamp.
+              For the connection and its curvature, also raise rcond to about 0.2:
+              the fields φᵢ∇xⱼ then have many combinations that should vanish.
         """
+        self.tangent_dim = kwargs.get("tangent_dim")
+        if self.tangent_dim is not None:
+            triple = triple.tangential(self.tangent_dim)
         self.triple = triple
         self.rcond = float(kwargs.get("rcond", 1e-5))
         self.n_function_basis = self.triple.n_function_basis
@@ -323,6 +331,8 @@ class DiffusionGeometry:
             - fixed_bandwidth (float, optional): Explicit Gaussian length scale.
             - regularisation_method (str, default='diffusion'): Regularisation method.
             - rcond (float, default=1e-5): Cutoff for spectral operations.
+            - tangent_dim (int, optional): Project Γ onto estimated tangent spaces
+              of this dimension. See __init__.
             - measure: "uniform" (default), "kernel" for normalised degrees
               of (P + Pᵀ)/2, or one nonnegative mass per point.
             - use_mean_centres (bool, default=True): Whether to use mean centering.
@@ -468,6 +478,7 @@ class DiffusionGeometry:
             triple=triple,
             n_coefficients=n_coefficients,
             rcond=rcond,
+            tangent_dim=kwargs.get("tangent_dim"),
         )
 
     @classmethod
@@ -938,6 +949,101 @@ class DiffusionGeometry:
         xp = namespace(denominator)
         denominator = xp.where(denominator == 0, xp.finfo(denominator.dtype).eps, denominator)
         return R_XYYX / denominator
+
+    # -------------------------------------------------------------------------
+    # Curvature from the immersion, by the Gauss equation
+    # -------------------------------------------------------------------------
+
+    def _resolve_tangent_dim(self, d: Optional[int]) -> int:
+        d = self.tangent_dim if d is None else d
+        if d is None:
+            raise ValueError("Give the dimension d of the manifold.")
+        return d
+
+    def tangent_frame(self, d: Optional[int] = None) -> np.ndarray:
+        """
+        Orthonormal basis e_1, ..., e_d of the estimated tangent space at each point.
+
+        Parameters
+        ----------
+        d : int, optional
+            Dimension of the manifold. Defaults to tangent_dim.
+
+        Returns
+        -------
+        frame : np.ndarray
+            The leading eigenvectors of Γ(x_i, x_j), one per column.
+            Shape: [n, dim, d]
+        """
+        return self.cache.tangent_frame(self._resolve_tangent_dim(d))[1]
+
+    def second_fundamental_form(self, d: Optional[int] = None) -> np.ndarray:
+        """
+        Second fundamental form α(e_i, e_j) of the immersion, a normal vector.
+
+        Its component along a normal vector ν is the Hessian of ⟨x, ν⟩.
+
+        Parameters
+        ----------
+        d : int, optional
+            Dimension of the manifold. Defaults to tangent_dim.
+
+        Returns
+        -------
+        alpha : np.ndarray
+            The vectors α(e_i, e_j) in the frame tangent_frame(d).
+            Shape: [n, d, d, dim]
+        """
+        return self.cache.second_fundamental_form(self._resolve_tangent_dim(d))
+
+    def gauss_curvature_tensor(self, d: Optional[int] = None) -> np.ndarray:
+        """
+        Riemann curvature tensor in the frame tangent_frame(d), by the Gauss equation.
+
+        R(X, Y, Z, W) = ⟨α(Y, Z), α(X, W)⟩ - ⟨α(X, Z), α(Y, W)⟩
+
+        The sign is that of riemann_curvature, so the plane of e_i and e_j has
+        sectional curvature R[:, i, j, j, i]. This takes one derivative of the
+        coordinates less than riemann_curvature. On random samples it is more
+        accurate, but it needs an isometric immersion.
+
+        Parameters
+        ----------
+        d : int, optional
+            Dimension of the manifold. Defaults to tangent_dim.
+
+        Returns
+        -------
+        R : np.ndarray
+            Curvature at each data point.
+            Shape: [n, d, d, d, d]
+        """
+        alpha = self.second_fundamental_form(d)
+        products = contract("pjka,pila->pijkl", alpha, alpha)
+        return products - products.swapaxes(1, 2)
+
+    def scalar_curvature(self, d: Optional[int] = None) -> np.ndarray:
+        """
+        Scalar curvature by the Gauss equation, regularised.
+
+        S = ∑_ij R(e_i, e_j, e_j, e_i) = |∑_i α(e_i, e_i)|² - ∑_ij |α(e_i, e_j)|²
+
+        On a surface this is twice the Gaussian curvature.
+
+        Parameters
+        ----------
+        d : int, optional
+            Dimension of the manifold. Defaults to tangent_dim.
+
+        Returns
+        -------
+        S : np.ndarray
+            Scalar curvature at each data point.
+            Shape: [n]
+        """
+        alpha = self.second_fundamental_form(d)
+        mean = contract("piia->pa", alpha)
+        return self._regularise((mean**2).sum(1) - (alpha**2).sum((1, 2, 3)))
 
     # -------------------------------------------------------------------------
     # Factory methods to create functions, vector fields, forms, and tensors

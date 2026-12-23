@@ -388,3 +388,20 @@ def test_untracked_search_stays_within_its_blocks():
     knn_graph(x, 32, block_size=64)
     # Gathering the coordinates of all neighbours would take 128 MiB.
     assert torch.cuda.max_memory_allocated() - before < 32 * 1024**2
+
+
+@pytest.mark.parametrize("tangent_dim", [None, 2])
+def test_gauss_curvature_matches_numpy(device, tangent_dim):
+    x = np.random.default_rng(3).normal(size=(40, 3))
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    options = dict(knn_kernel=12, function_basis=x, tangent_dim=tangent_dim)
+    points = torch.tensor(x, device=device, requires_grad=True)
+    dg = DG.from_point_cloud(points, **options)
+    ref = DG.from_point_cloud(x, **options)
+
+    curvature = dg.scalar_curvature(2)
+    np.testing.assert_allclose(curvature.detach().cpu(), ref.scalar_curvature(2), rtol=1e-6)
+    weak = dg.laplacian(0).weak.detach().cpu()
+    np.testing.assert_allclose(weak, ref.laplacian(0).weak, atol=1e-10)
+    curvature.square().mean().backward()
+    assert points.grad.isfinite().all() and points.grad.norm() > 0

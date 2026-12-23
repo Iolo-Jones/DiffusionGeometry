@@ -31,6 +31,11 @@ from .symmetric_kernel import (
     SymmetricKernelConstructor
 )
 
+from .tangent import (
+    TangentialCarreDuChamp,
+    tangent_frame,
+)
+
 __all__ = [
     "carre_du_champ_knn",
     "integrated_energy",
@@ -48,5 +53,7 @@ __all__ = [
     "ImmersedMarkovTriple",
     "regularise_bandlimit",
     "regularise_diffusion",
-    "SymmetricKernelConstructor"
+    "SymmetricKernelConstructor",
+    "TangentialCarreDuChamp",
+    "tangent_frame",
 ]
