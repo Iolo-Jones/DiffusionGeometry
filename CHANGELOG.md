@@ -138,6 +138,9 @@ versions, numbers of CPUs and a GPU:
 
 ![Time for the spectrum of the Hodge Laplacian](benchmarks/hodge_spectrum.png)
 
+A [second benchmark](benchmarks/README.md#how-does-it-scale-against-ripser) compares torch
+against ripser on 1 to 32 cores.
+
 - **Threads.** NumPy shares blocks of points between as many threads as BLAS uses. Set
   `OMP_NUM_THREADS` to limit them, to at most the number of physical cores.
 - **Memory.** A weak operator is a sum over the points. When its pointwise fields would

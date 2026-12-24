@@ -142,3 +142,34 @@ lines for more CPUs. The lower row shows time against the number of CPUs.
 
 Run `python -m benchmarks.hodge_spectrum numpy` (or `cpu`, `cuda`) for timings
 on your hardware. The measurements are in [hodge_spectrum.csv](hodge_spectrum.csv).
+
+## How does it scale against ripser?
+
+![Compute time against ripser](ripser_scaling.png)
+
+Each time runs from the points to the homology in every degree up to k. Diffusion geometry
+(DG) builds one geometry with 32 neighbours and finds the whole spectrum of each Hodge
+Laplacian, with torch in float32. Ripser finds persistence diagrams. The two outputs differ,
+so this compares cost and not accuracy. The points sample the same torus as above.
+
+| Time (s) | Points | ripser | DG, 1 core | DG, 8 cores | DG, 32 cores |
+|---|---:|---:|---:|---:|---:|
+| up to H₀ | 500 | 0.033 | 0.070 | 0.038 | 0.061 |
+| up to H₀ | 10,000 | 16.2 | 1.7 | 0.49 | 0.49 |
+| up to H₁ | 2,000 | 18.4 | 0.35 | 0.12 | 0.18 |
+| up to H₂ | 1,000 | 35.6 | 0.19 | 0.085 | 0.14 |
+| up to H₂ | 100,000 | – | 47 | 16 | 8.7 |
+
+- Ripser uses one core whatever it is given. On 32 cores its times changed by less than 2%.
+- For 10,000 points DG was 3.5 times faster on eight cores than on one, and more cores did
+  not help. The first eight cores here shared one cache. For 100,000 points 32 cores were 5
+  to 6 times faster than one.
+- Up to H₀, ripser was faster below about 1,000 points.
+- Times are the fastest of five rounds on an AMD EPYC 9654 node, shared with other jobs.
+  The rounds went through all the core counts in turn.
+- Give torch one thread for each physical core, and leave the second hardware thread of the
+  core free. When the threads filled every CPU of the job, a run of 1 s sometimes took 30 s.
+
+Run `python -m benchmarks.ripser_scaling torch` (or `ripser`) with ripser installed, and
+`python -m benchmarks.plot_ripser_scaling` to redraw the figure. The measurements are in
+[ripser_scaling.csv](ripser_scaling.csv).
