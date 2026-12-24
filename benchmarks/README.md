@@ -127,8 +127,8 @@ upper row of each pair shows time against the number of points, with stronger
 lines for more CPUs. The lower row shows time against the number of CPUs.
 
 - Times are the fastest of several runs, because other work on a shared machine
-  only adds time. On CPUs there were three rounds, or six with 1 and 4 CPUs. Each
-  round ran all versions in turn on the same CPUs. The A10 GPU had five runs.
+  only adds time. On CPUs there were five rounds, each running all versions in turn on
+  the same CPUs. The A10 GPU had five runs, from an earlier commit of version 0.2.
 - CPU runs used an AMD EPYC 9654 node, shared with other jobs. Isolated spikes
   are probably other work on the node.
 - A CPU is a hardware thread. The 64 CPUs were 32 physical cores, and ran 32
@@ -137,8 +137,6 @@ lines for more CPUs. The lower row shows time against the number of CPUs.
   With 32 neighbours this truncates the kernel for large n. The figure measures
   speed, and its eigenvalues are not estimates for the torus.
 - NumPy uses float64 and torch float32.
-- The NumPy times with eigenfunctions are from before the basis was checked for missed
-  repeated eigenvalues. For 10,000 points the check adds about 0.35 s with eight threads.
 
 Run `python -m benchmarks.hodge_spectrum numpy` (or `cpu`, `cuda`) for timings
 on your hardware. The measurements are in [hodge_spectrum.csv](hodge_spectrum.csv).
