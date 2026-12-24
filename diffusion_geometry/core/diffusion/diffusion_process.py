@@ -12,6 +12,7 @@ from diffusion_geometry._array import (
     ones,
     repeat,
     sparse_matrix,
+    to_numpy,
 )
 from diffusion_geometry._blocks import map_blocks
 
@@ -70,7 +71,8 @@ def tune_kernel(kernel_entries: np.ndarray, epsilons: np.ndarray):
         """Slope of log mean exp(-entries/ε) against log ε, between grid points."""
 
         def totals(rows):
-            return xp.exp(-entries[rows].reshape(1, -1) / grid[:, None]).sum(1)
+            # Smaller terms vanish in the sum, and exp is many times slower if it underflows.
+            return xp.exp((-entries[rows].reshape(1, -1) / grid[:, None]).clip(-80)).sum(1)
 
         means = sum(map_blocks(totals, n, k * len(grid), entries)) / (n * k)
         return xp.diff(xp.log(means)) / xp.diff(xp.log(grid))
@@ -208,11 +210,23 @@ def build_symmetric_kernel_matrix(diffusion_kernel, nbr_indices):
     """
 
     n, k = diffusion_kernel.shape
-    i, j = repeat(arange(n, like=nbr_indices), k), nbr_indices.reshape(-1)
-    # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
-    xp, half = namespace(diffusion_kernel), diffusion_kernel.reshape(-1) / 2
-    K = sparse_matrix(xp.concatenate((i, j)), xp.concatenate((j, i)),
-                      xp.concatenate((half, half)), (n, n))
+    P, j = diffusion_kernel.reshape(-1), nbr_indices.reshape(-1)
+    xp, on_torch = namespace(P), is_torch(P)
+    if on_torch and (P.is_cuda or P.requires_grad):
+        # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
+        i = repeat(arange(n, like=j), k)
+        K = sparse_matrix(xp.concatenate((i, j)), xp.concatenate((j, i)),
+                          xp.concatenate((P, P)) / 2, (n, n))
+        return K, kernel_degrees(diffusion_kernel, nbr_indices)
+
+    # On the CPU this sum runs on one core, and SciPy adds a transpose the fastest.
+    half = csr_matrix((to_numpy(P) / 2, to_numpy(j), np.arange(0, n * k + 1, k)), (n, n))
+    K = csr_matrix(half + half.T)
+    K.sort_indices()
+    if on_torch:
+        coo = K.tocoo()
+        entries = map(xp.from_numpy, (np.stack((coo.row, coo.col)), coo.data))
+        K = xp.sparse_coo_tensor(*entries, (n, n), is_coalesced=True, check_invariants=False)
     return K, kernel_degrees(diffusion_kernel, nbr_indices)
 
 

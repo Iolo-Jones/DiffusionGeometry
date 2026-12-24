@@ -20,12 +20,15 @@ def chebyshev_filter(matrix, block, low, degree):
     amplifies the eigenvectors of A with eigenvalues above low. The recurrence
     T_{j+1}(x) = 2x T_j(x) − T_{j−1}(x) needs m products with A and no other matrix.
     Each product uses the last, so they must run in order, but torch shares every
-    one between its threads or runs it on the GPU.
+    one between its threads or runs it on the GPU. They overwrite X, because getting
+    memory for a new block in every step can take longer than the product.
     """
     centre, radius = (low - 1) / 2, (low + 1) / 2
     previous, block = block, (matrix @ block - centre * block) / radius
     for _ in range(degree - 1):
-        previous, block = block, 2 / radius * (matrix @ block - centre * block) - previous
+        previous.addmm_(matrix, block, beta=-1, alpha=2 / radius)
+        previous.sub_(block, alpha=2 * centre / radius)
+        previous, block = block, previous
     return block
 
 
@@ -66,18 +69,6 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     return block[:, -count:].flip(1)
 
 
-def _nearby_positions(i, j, n):
-    """
-    Renumber the vertices of a graph so that neighbours have similar numbers.
-
-    Vertex v moves to position[v]. A product with the matrix of the graph then
-    reads nearby rows from the cache, and is about twice as fast.
-    """
-    graph = sparse.csr_matrix((np.ones(len(i)), (to_numpy(i), to_numpy(j))), shape=(n, n))
-    order = reverse_cuthill_mckee(graph, symmetric_mode=True)
-    return indices(np.argsort(order), i)
-
-
 def kernel_eigenvectors(kernel, degrees, count):
     """The first eigenvectors of D⁻¹ᐟ² K D⁻¹ᐟ², from the largest eigenvalue down."""
     scale = degrees.rsqrt()
@@ -89,8 +80,13 @@ def kernel_eigenvectors(kernel, degrees, count):
 
     i, j = kernel.indices()
     values = kernel.values() * scale[i] * scale[j]
-    position = _nearby_positions(i, j, len(degrees))
-    symmetric = torch.sparse_coo_tensor(
-        position[kernel.indices()], values, kernel.shape, check_invariants=False
-    ).to_sparse_csr()
-    return leading_eigenvectors(symmetric, count)[position]
+    graph = sparse.csr_matrix((to_numpy(values), (to_numpy(i), to_numpy(j))), kernel.shape)
+    # Renumber the vertices so that neighbours have similar numbers. Products then
+    # read nearby rows from the cache, and are about twice as fast.
+    order = reverse_cuthill_mckee(graph, symmetric_mode=True)
+    graph = graph[order][:, order]
+    matrix = torch.sparse_csr_tensor(
+        *map(torch.from_numpy, (graph.indptr, graph.indices, graph.data)),
+        graph.shape, device=scale.device, check_invariants=False,
+    )
+    return leading_eigenvectors(matrix, count)[indices(np.argsort(order), i)]

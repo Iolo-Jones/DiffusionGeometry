@@ -21,10 +21,15 @@ def row_blocks(n, width, like, limit=0):
     Slices covering n rows, each needing temporaries of width entries.
 
     By default the largest temporary in a block fits a CPU core's cache (2 MiB),
-    or keeps a GPU busy without filling its memory (64 MiB). A larger limit in
-    bytes gives larger blocks. Results do not depend on the split, except for rounding.
+    or keeps a GPU busy without filling its memory (64 MiB). Torch shares each block
+    between its threads, which need half a MiB each to repay the cost of starting. A
+    larger limit in bytes gives larger blocks. Results do not depend on the split,
+    except for rounding.
     """
-    limit = max(limit, (64 if is_torch(like) and like.is_cuda else 2) * 1024**2)
+    mebibytes = 2
+    if is_torch(like):
+        mebibytes = 64 if like.is_cuda else max(2, namespace(like).get_num_threads() // 2)
+    limit = max(limit, mebibytes * 1024**2)
     size = max(1, limit // max(1, width * itemsize(like)))
     # Without rows there is one empty block, so that a sum over blocks keeps its shape.
     return [slice(start, min(start + size, n)) for start in range(0, max(n, 1), size)]

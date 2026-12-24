@@ -430,6 +430,12 @@ def test_eigensolver_stops_when_rounding_stalls():
             self.calls += 1
             return self.eigenvalues[:, None] * block + 1e-6 * torch.randn_like(block)
 
+        @classmethod
+        def __torch_function__(cls, function, types, args, kwargs):
+            assert function is torch.Tensor.addmm_
+            out, matrix, block = args
+            return out.mul_(kwargs["beta"]).add_(matrix @ block, alpha=kwargs["alpha"])
+
     torch.manual_seed(0)
     matrix = NoisyProducts()
     vectors = leading_eigenvectors(matrix, 10)
@@ -505,3 +511,22 @@ def test_eigensolver_with_more_components_than_functions(device):
     coords = torch.randn(60, 2, device=device, dtype=torch.double)
     dg = DG.from_knn_kernel(nbrs, kernel, coords, n_function_basis=5)
     torch.testing.assert_close(dg.laplacian(0).weak, torch.zeros_like(dg.laplacian(0).weak))
+
+
+def test_symmetric_kernel_agrees_between_builders():
+    from diffusion_geometry.core.diffusion import build_symmetric_kernel_matrix
+
+    rng = np.random.default_rng(0)
+    nbrs = rng.integers(0, 60, (60, 9))  # with repeated neighbours
+    p = rng.random((60, 9))
+    dense = np.zeros((60, 60))
+    np.add.at(dense, (np.arange(60)[:, None], nbrs), p)
+    dense = (dense + dense.T) / 2
+    p, index = torch.as_tensor(p), torch.as_tensor(nbrs)
+    matrices = [
+        build_symmetric_kernel_matrix(p.numpy(), nbrs)[0].toarray(),
+        build_symmetric_kernel_matrix(p, index)[0].to_dense(),
+        build_symmetric_kernel_matrix(p.clone().requires_grad_(), index)[0].detach().to_dense(),
+    ]
+    for matrix in matrices:
+        np.testing.assert_allclose(matrix, dense, atol=1e-14)
