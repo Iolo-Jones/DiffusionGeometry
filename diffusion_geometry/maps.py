@@ -10,12 +10,13 @@ from diffusion_geometry._array import (
     eigh,
     find_sorted,
     index_sum,
-    integrate,
     is_torch,
+    matmul,
     namespace,
     sparse_entries,
     sparse_matrix,
 )
+from diffusion_geometry._blocks import integrate
 
 from .core import DiffusionGeometry
 from .core.diffusion.carre_du_champ import compound_matrix, gamma_02, gamma_02_sym
@@ -235,7 +236,7 @@ class IndexMap:
         """
         self._check_field(field)
         x, y = self.source, self.target
-        coeffs = field.coeffs @ self.along.differential_matrix.T
+        coeffs = matmul(field.coeffs, self.along.differential_matrix.T)
         blocks = coeffs.reshape(coeffs.shape[:-1] + (x.n_coefficients, y.dim))
         return contract("pi,...il,prl->...pr", _coefficient_basis(x), blocks,
                          self.along.target_metric)

@@ -1,9 +1,4 @@
-"""
-Base tensor space descriptor for diffusion geometry.
-
-Provides the abstract base class for all tensor spaces, defining the common
-interface for metric computation, Gram matrices, and coefficient operations.
-"""
+"""The base class of all tensor spaces, with their metric and Gram matrix."""
 
 from __future__ import annotations
 
@@ -12,15 +7,23 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from diffusion_geometry._array import eigh, eye, is_torch, namespace, pinv, zeros
-
-from .metric_gram import gram
+from diffusion_geometry._array import (
+    contract,
+    eigh,
+    eye,
+    is_torch,
+    namespace,
+    pinv,
+    zeros,
+)
+from diffusion_geometry._blocks import integrate
+from diffusion_geometry.utils.basis_conversions import _to_pointwise_basis
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors.direct_sum import DirectSumSpace
 
-    from .base_tensor import Tensor
+    from .direct_sum import DirectSumSpace
+    from .tensor import Tensor
 
 
 class BaseTensorSpace:
@@ -103,7 +106,7 @@ class BaseTensorSpace:
     # -------------------------------------------------------------------------
 
     def __add__(self, other: object) -> "DirectSumSpace":
-        from diffusion_geometry.tensors.direct_sum import DirectSumSpace
+        from .direct_sum import DirectSumSpace
 
         if not isinstance(other, BaseTensorSpace):
             return NotImplemented
@@ -118,56 +121,35 @@ class BaseTensorSpace:
     # Riemannian metric
     # -------------------------------------------------------------------------
 
-    @property
-    def metric(self) -> "np.ndarray":
-        """
-        Metric tensor (usually not needed, use metric_apply instead).
-
-        Returns
-        -------
-        (n, n1*C, n1*C) array
-            Metric tensor at each point.
-        """
-        from .metric_gram import metric
-
-        u_coeffs = self.dg.function_basis[:, : self.dg.n_coefficients]
-        return metric(u_coeffs, self.cdc_components)
-
-    def metric_apply(
-        self, a_coeffs: "np.ndarray", b_coeffs: "np.ndarray"
-    ) -> "np.ndarray":
-        """Apply the metric to two coefficient vectors."""
-        from .metric_gram import _metric_apply
-
-        return _metric_apply(
-            self.dg.function_basis[:, : self.dg.n_coefficients],
-            self.dg._regularise,
-            a_coeffs,
-            b_coeffs,
-            self.cdc_components,
-        )
+    def metric_apply(self, a_coeffs: np.ndarray, b_coeffs: np.ndarray) -> np.ndarray:
+        """Pointwise metric g(A, B) of tensors with these coefficients, regularised. Shape: [..., n]"""
+        a, b = _to_pointwise_basis(a_coeffs, self), _to_pointwise_basis(b_coeffs, self)
+        # p: point index, a, b: tensor component indices
+        return self.dg._regularise(contract("...pa,pab,...pb->...p", a, self.cdc_components, b))
 
     # -------------------------------------------------------------------------
     # Gram matrix and basis
     # -------------------------------------------------------------------------
 
     @cached_property
-    def gram(self) -> "np.ndarray":
+    def gram(self) -> np.ndarray:
         """
-        Gram matrix.
+        Gram matrix of the basis {φ_i e_a}.
+
+        ⟨φ_i e_a, φ_I e_b⟩ = ∫ φ_i φ_I g(e_a, e_b) dμ
 
         Returns
         -------
         (n1*C, n1*C) array
             Gram matrix.
         """
-        n1 = self.dg.n_coefficients
-        return self.dg._integrate(
-            lambda fields: gram(
-                fields.function_basis[:, :n1], self.components(fields), fields.measure
-            ),
-            components=self.component_dim,
-        )
+
+        def weak(fields):
+            u = fields.function_basis[:, : self.dg.n_coefficients]
+            # p: point index, i, I: coefficient functions, a, b: tensor components
+            return integrate("p,pi,pI,pab->iaIb", fields.measure, u, u, self.components(fields))
+
+        return self.dg._integrate(weak, self.component_dim).reshape(self.dim, self.dim)
 
     @cached_property
     def _gram_spectrum(self) -> tuple[np.ndarray, np.ndarray]:

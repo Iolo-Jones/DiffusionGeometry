@@ -1,13 +1,7 @@
-"""
-Base tensor class and utilities for diffusion geometry.
-
-This module provides the abstract Tensor base class and utility functions
-for coefficient array handling that are shared across all tensor types.
-"""
+"""The base class of all tensors, with their arithmetic."""
 
 from __future__ import annotations
 
-import operator
 from functools import cached_property
 from typing import TYPE_CHECKING
 
@@ -23,7 +17,7 @@ from diffusion_geometry.utils.batch_utils import compatible_batches
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
 
-    from .base_tensor_space import BaseTensorSpace
+    from .space import BaseTensorSpace
 
 
 def _is_function(x) -> bool:
@@ -124,6 +118,7 @@ class Tensor:
 
     @cached_property
     def _pointwise(self) -> np.ndarray:
+        """The components at each point. Shape: [..., n, components]"""
         return _to_pointwise_basis(self.coeffs, self.space)
 
     def to_pointwise_basis(self) -> np.ndarray:
@@ -135,7 +130,7 @@ class Tensor:
         ndarray, shape (..., dg.n * components)
             All components at the first point, then at the second, and so on.
         """
-        return self._pointwise
+        return self._pointwise.reshape(self.batch_shape + (self.dg.n * self.space.component_dim,))
 
     # -------------------------------------------------------------------------
     # Complex accessors
@@ -198,7 +193,7 @@ class Tensor:
         ), "Operands must belong to the same DiffusionGeometry."
         if require_same_space:
             assert (
-                other.space is self.space
+                other.space == self.space
             ), f"Operands must belong to the same space: {self.space} vs {other.space}"
 
         assert compatible_batches(
@@ -224,8 +219,8 @@ class Tensor:
 
     def _times(self, values: np.ndarray) -> "Tensor":
         """Multiply by one value per point, of shape (..., n), and project back."""
-        data = self.to_pointwise_basis().reshape(self.batch_shape + (self.dg.n, -1))
-        return self.space.wrap(_from_pointwise_basis(data * values[..., None], self.space))
+        products = self._pointwise * values[..., None]
+        return self.space.wrap(_from_pointwise_basis(products, self.space))
 
     def __neg__(self):
         return self.space.wrap(-self.coeffs)
@@ -240,7 +235,7 @@ class Tensor:
 
     def __sub__(self, other):
         """Subtract a tensor of the same space."""
-        return self.__add__(-other)
+        return -(-self + other)
 
     def __rsub__(self, other):
         """Reverse subtraction."""
@@ -290,7 +285,7 @@ class Tensor:
             return NotImplemented
         left, right = inputs
         if isinstance(left, Tensor):
-            return getattr(operator, name)(left, right)
+            return getattr(left, f"__{name}__")(right)
         reflected = getattr(right, f"__r{name}__", None)
         return NotImplemented if reflected is None else reflected(left)
 

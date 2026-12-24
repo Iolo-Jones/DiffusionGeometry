@@ -1,18 +1,18 @@
 import numpy as np
-from scipy.sparse import diags, issparse
-from scipy.sparse.linalg import eigsh
+from scipy.sparse import csr_matrix, diags
+from scipy.sparse.linalg import LinearOperator, eigsh
 
 from diffusion_geometry._array import (
     arange,
     asarray,
     index_sum,
     is_torch,
-    map_blocks,
     namespace,
     ones,
     repeat,
     sparse_matrix,
 )
+from diffusion_geometry._blocks import map_blocks
 
 
 def compute_local_bandwidths(nbr_distances: np.ndarray, k_bandwidth: int = 8):
@@ -221,6 +221,38 @@ def kernel_degrees(diffusion_kernel, nbr_indices):
     return (diffusion_kernel.sum(1) + incoming) / 2
 
 
+def _kernel_eigenvectors(kernel, degrees, count):
+    """
+    The first eigenvectors of D⁻¹ᐟ² K D⁻¹ᐟ², from the largest eigenvalue down.
+
+    Lanczos iteration can miss copies of a repeated eigenvalue, such as the 1 that
+    each separate cluster contributes. So we look for a larger eigenvalue than those
+    we kept, orthogonal to every vector found so far, until there is none.
+    """
+    n = len(degrees)
+    scale = diags(degrees**-0.5)
+    matrix = csr_matrix(scale @ kernel @ scale)
+    if n < max(1000, 3 * count):
+        # A small matrix is quick to diagonalise exactly.
+        return np.linalg.eigh(matrix.toarray())[1][:, : -count - 1 : -1]
+
+    # Converge fully from fixed starts, so the same data gives the same basis.
+    rng = np.random.default_rng(0)
+    values, vectors = eigsh(matrix, count, which="LA", v0=rng.standard_normal(n))
+
+    def remaining(v):
+        # Eigenvalues lie in [-1, 1], so this moves those we found below the others.
+        return matrix @ v - 2 * (vectors @ (vectors.T @ v))
+
+    operator = LinearOperator((n, n), remaining, dtype=matrix.dtype)
+    tol = np.finfo(matrix.dtype).eps ** 0.5
+    while True:
+        value, vector = eigsh(operator, 1, which="LA", v0=rng.standard_normal(n), tol=tol)
+        if value[0] <= np.sort(values)[-count] + tol:
+            return vectors[:, np.argsort(values)[: -count - 1 : -1]]
+        values, vectors = np.append(values, value), np.hstack((vectors, vector))
+
+
 def compute_eigenfunction_basis(
     symmetric_kernel_matrix,
     row_sums,
@@ -254,23 +286,14 @@ def compute_eigenfunction_basis(
 
     n = len(row_sums)
     count = min(max(1, int(n0)), n)
+    if not (row_sums > 0).all():
+        raise ValueError("Every row of the kernel needs a positive sum.")
     if is_torch(row_sums):
         from .eigenvectors import kernel_eigenvectors
-
-        vectors = kernel_eigenvectors(symmetric_kernel_matrix, row_sums, count)
     else:
-        scale = diags(row_sums**-0.5)
-        normalised = scale @ symmetric_kernel_matrix @ scale
-        # Low energy means eigenvalue λ near 1, so take the largest algebraic
-        # eigenvalues (not the largest |λ|, which can be near -1) and reverse
-        # them into increasing energy 1 - λ.
-        if count < n:
-            # Converge fully from a fixed start, so the same data gives the same basis.
-            start = np.random.default_rng(0).standard_normal(n)
-            _, vectors = eigsh(normalised, count, which="LA", v0=start)
-        else:
-            _, vectors = np.linalg.eigh(normalised.toarray() if issparse(normalised) else normalised)
-        vectors = vectors[:, ::-1]
+        kernel_eigenvectors = _kernel_eigenvectors
+    # Low energy 1 - λ means an eigenvalue λ near 1.
+    vectors = kernel_eigenvectors(symmetric_kernel_matrix, row_sums, count)
 
     # Normalise so the basis is orthonormal for the probability measure
     # μ = row_sums / Σ row_sums. Then φ_0 = 1 on a connected graph. The sign of

@@ -135,7 +135,7 @@ def test_from_point_cloud_regularisation_modes_construct(regularisation_method):
     _assert_valid_geometry(dg, data.shape)
 
     probe = np.arange(data.size, dtype=float).reshape(data.shape)
-    regularised = dg._regularise(probe)
+    regularised = dg.triple.regularise(probe)
     assert regularised.shape == probe.shape
     if regularisation_method == "none":
         assert np.allclose(regularised, probe)

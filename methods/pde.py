@@ -1,39 +1,18 @@
 import numpy as np
-from scipy.spatial.distance import pdist, squareform
-from scipy.sparse import diags, csr_matrix, coo_matrix, eye, bmat
-from scipy.sparse.linalg import eigsh
-from scipy.linalg import eigh, svd
-from opt_einsum import contract
+import plotly.express as px
 
 from diffusion_geometry.operators import LinearOperator
 from diffusion_geometry.tensors import Function
-import plotly.express as px
-from tqdm import tqdm
-import os
-
-import imageio
-
-import warnings
-
-# Suppress specific warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
 def solve_differential_operator(
     operator: LinearOperator, initial_condition: Function, t_values
 ):
-
-    # Diagonalise the differential operator in order to exponentiate it
+    """Solve df/dt = Af from an initial condition. Returns a batch with f(t) for each t."""
+    # f(t) = ∑ c_i exp(λ_i t) v_i, where the eigenfunctions v_i are the rows of vecs.
     vals, vecs = operator.spectrum()
-    vecs = vecs.coeffs
-
-    # Compute the function values at each time step (T, n)
-    initial_condition_eigenbasis = np.linalg.solve(
-        vecs, initial_condition.coeffs
-    )  # (n,)
-    ft_eigenbasis = np.exp(t_values[:, None] * vals) * initial_condition_eigenbasis
-    ft = contract("ij,tj->ti", vecs, ft_eigenbasis)
-
+    coeffs = np.linalg.lstsq(vecs.coeffs.T, initial_condition.coeffs, rcond=None)[0]
+    ft = (np.exp(np.multiply.outer(t_values, vals)) * coeffs) @ vecs.coeffs
     return initial_condition.space.wrap(ft)
 
 
@@ -45,6 +24,8 @@ def gif_from_functions(
     color_continuous_scale="Viridis",
     filename="evolution",
 ):
+    import imageio.v2 as imageio
+
     ft_pointwise = ft.to_pointwise_basis().real
 
     if range_color is None:
@@ -52,8 +33,8 @@ def gif_from_functions(
 
     frames = []
 
-    print("Creating GIF with {ft.shape[0]} frames")
-    for f in tqdm(ft_pointwise):
+    print(f"Creating GIF with {ft.shape[0]} frames")
+    for f in ft_pointwise:
         fig = px.scatter(
             x=data[:, 0],
             y=data[:, 1],
@@ -83,8 +64,6 @@ def gif_from_functions(
             margin=dict(l=0, r=0, t=0, b=0),
         )
 
-        # Save the current frame as an image
-        fig.write_image("temp.png")
-        frames.append(imageio.imread("temp.png"))
+        frames.append(imageio.imread(fig.to_image("png")))
 
     imageio.mimsave(filename + ".gif", frames, fps=fps, loop=0)

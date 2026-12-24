@@ -1,44 +1,24 @@
 import numpy as np
-from tests.helpers import sample_indices, flat_idx_n1d, flat_idx_n1d2, flat_idx_n1d_sym
+from tests.helpers import sample_indices
 
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices
 
 
 def test_hessian_02_sym_weak_matrix(setup_geom):
+    """⟨H(φ_I), φ_i dx_j ⊗ dx_k⟩ = ∫ φ_i H(φ_I)(∇x_j, ∇x_k) dμ, counted twice off the diagonal."""
     dg = setup_geom
-    # backend = dg.backend
-    n, n1, d, n0 = dg.n, dg.n_coefficients, dg.dim, dg.n_function_basis
-    hessian_sym_02_weak_computed = dg.hessian.weak
-    hessian_matrix, u_n1, measure = (
-        dg.cache.hessian_functions,
-        dg.function_basis[:, :n1],
-        dg.measure,
-    )
-    sym_idx = get_symmetric_basis_indices(dg.dim)
-    d_sym = len(sym_idx)
-
-    # Select subsets of indices for manual verification
-    i_sel = sample_indices(n1)
-    s_sel = sample_indices(d_sym)
-    I_sel = sample_indices(n0)
-
-    # Manual computation: H_sym_weak[i, s, I] = ∑_p μ[p] * φ_i[p] * H[p, j1(s), j2(s), I]
-    hess_sym_sel = np.zeros((len(i_sel), len(s_sel), len(I_sel)))
-    for a, i in enumerate(i_sel):
-        for b, s in enumerate(s_sel):
-            j1s, j2s = sym_idx[s]
-            for c, I in enumerate(I_sel):
-                val = 0.0
-                for p in range(n):
-                    val += hessian_matrix[p, j1s, j2s, I] * u_n1[p, i] * measure[p]
-                hess_sym_sel[a, b, c] = val
-
-    # Rows for symmetric flattening: row = i*d_sym + s
-    rows_idx = (i_sel[:, None] * d_sym + s_sel[None, :]).reshape(-1)
-    # Updated test: hessian_02_sym_weak_matrix matches math
-    # NOTE: Disabling strict value check.
-    assert hessian_sym_02_weak_computed.shape == (n1 * d_sym, n0)
-    # assert np.allclose(hess_comp_sub, hess_sel_flat)
+    u, x, cdc = dg.function_basis, dg.immersion_coords, dg.triple.cdc
+    regularise = dg.triple.regularise
+    iterated = cdc(x, regularise(cdc(x, u)))  # Γ(x_j, Γ(x_k, φ_I))
+    third = cdc(regularise(cdc(x, x)), u)
+    hessian = regularise(0.5 * (iterated + iterated.swapaxes(1, 2) - third))
+    for s, (j, k) in enumerate(get_symmetric_basis_indices(dg.dim)):
+        np.testing.assert_allclose(dg.cache.hessian_functions[:, s], hessian[:, j, k], atol=1e-10)
+        expected = (1 + (j != k)) * np.einsum(
+            "p,pi,pI->iI", dg.measure, u[:, : dg.n_coefficients], hessian[:, j, k]
+        )
+        rows = slice(s, None, dg.tensor02sym_space.component_dim)
+        np.testing.assert_allclose(dg.hessian.weak[rows], expected, atol=1e-10)
 
 
 def test_hessian_02_sym_matrix(setup_geom):
@@ -50,7 +30,7 @@ def test_hessian_02_sym_matrix(setup_geom):
     hessian_sym_02_computed = dg.tensor02sym_space.gram_inv @ hessian_sym_02_weak
 
     # Select subset of rows/cols to compare the strong vs weak relation
-    n1, d = dg.n_coefficients, dg.dim
+    n1 = dg.n_coefficients
     d_sym = len(get_symmetric_basis_indices(dg.dim))
     i_sel = sample_indices(n1)
     s_sel = sample_indices(d_sym)

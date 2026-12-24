@@ -1,7 +1,5 @@
-import pytest
 import numpy as np
-from diffusion_geometry.tensors.tensor02 import Tensor02
-from diffusion_geometry.tensors.tensor02sym import Tensor02Sym
+from diffusion_geometry.tensors import Tensor02
 from diffusion_geometry.operators import BilinearOperator
 
 
@@ -72,8 +70,6 @@ def test_bilinear_operator_transpose(setup_geom):
     domain_a = dg.vector_field_space
     domain_b = dg.vector_field_space
     codomain = dg.vector_field_space
-
-    n1, d = dg.n_coefficients, dg.dim
 
     # Strong tensor shape: (codim, dim_a, dim_b)
     # codim = n1*d (approx, dim)

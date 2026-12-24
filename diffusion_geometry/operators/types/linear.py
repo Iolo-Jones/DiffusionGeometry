@@ -7,11 +7,13 @@ from diffusion_geometry._array import (
     contract,
     eigh,
     eye,
+    indices,
     is_complex,
     is_torch,
     matmul,
     namespace,
     on_cpu,
+    to_numpy,
     zeros,
 )
 
@@ -76,14 +78,14 @@ class LinearOperator:
         """The operator matrix in the weak form (bilinear form) relative to the bases."""
         if self._weak is not None:
             return self._weak
-        return contract("ij,jk->ik", self.codomain.gram, self._strong)
+        return matmul(self.codomain.gram, self._strong)
 
     @cached_property
     def matrix(self) -> np.ndarray:
         """The operator matrix in the strong form relative to the bases."""
         if self._strong is not None:
             return self._strong
-        return contract("ij,jk->ik", self.codomain.gram_inv, self._weak)
+        return matmul(self.codomain.gram_inv, self._weak)
 
     @cached_property
     def adjoint(self) -> "LinearOperator":
@@ -99,8 +101,9 @@ class LinearOperator:
         """True if the operator is self-adjoint (L = L*). Only defined for endomorphisms."""
         if self.domain != self.codomain:
             return None
-        # Rounding errors are relative to the largest entry, not to each entry.
-        eps = namespace(self.weak).finfo(self.domain.gram.dtype).eps
+        # Rounding errors are relative to the largest entry, not to each entry. They come
+        # from the pointwise fields, which can be less precise than the measure.
+        eps = namespace(self.weak).finfo(self.domain.dg.function_basis.dtype).eps
         rounding = 16 * self.domain.dim * eps * abs(self.weak).max()
         defect = abs(self.weak - self.weak.conj().T) - 1e-5 * abs(self.weak)
         return bool(defect.max() <= rounding)
@@ -165,7 +168,7 @@ class LinearOperator:
         return LinearOperator(
             domain=other.domain,
             codomain=self.codomain,
-            weak_matrix=contract("ij,jk->ik", self.weak, other.matrix),
+            weak_matrix=matmul(self.weak, other.matrix),
         )
 
     # -------------------------------------------------------------------------
@@ -194,14 +197,14 @@ class LinearOperator:
             return eigh(reduced)
 
         values, vectors = on_cpu(namespace(reduced).linalg.eig, reduced)
-        if is_torch(values):
-            order = values.abs().argsort()
-            return values[order], vectors[:, order]
-        if np.iscomplexobj(values):
-            order = np.lexsort((values.imag, values.real, abs(values)))
-        else:
-            order = np.argsort(values)
-        return np.real_if_close(values[order]), vectors[:, order]
+        if is_complex(values):
+            # Rounding gives repeated real eigenvalues small imaginary parts.
+            rounding = 100 * namespace(values).finfo(values.dtype).eps * abs(values).max()
+            values = values if (abs(values.imag) > rounding).any() else values.real
+        # Conjugate pairs have equal |λ|, so their imaginary parts decide the order.
+        keys = (values.imag, values.real, abs(values)) if is_complex(values) else (values,)
+        order = indices(np.lexsort([to_numpy(key) for key in keys]), values)
+        return values[order], vectors[:, order]
 
     def _from_reduced(self, reduced) -> "LinearOperator":
         """The operator Q H Q* G that acts by the given H on the retained directions."""
@@ -240,7 +243,7 @@ class LinearOperator:
         Returns
         -------
         eigenvalues : ndarray
-            Shape (k,). Real values are sorted in increasing order.
+            Shape (k,). Sorted in increasing order, or by |λ| if some are complex.
         eigenvectors : Tensor, optional
             A batch of k modes in the original domain, one per eigenvalue.
         """

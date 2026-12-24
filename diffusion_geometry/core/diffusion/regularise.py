@@ -1,6 +1,7 @@
 import numpy as np
 
-from diffusion_geometry._array import map_rows, matmul, namespace
+from diffusion_geometry._array import matmul, namespace
+from diffusion_geometry._blocks import map_rows
 
 
 def regularise_diffusion(

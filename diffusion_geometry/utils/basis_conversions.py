@@ -71,12 +71,10 @@ def _to_pointwise_basis(coeffs: np.ndarray, space: "BaseTensorSpace") -> np.ndar
 
     Returns
     -------
-    ndarray, shape (..., n * components)
-        The values of all components at the first point, then at the second.
+    ndarray, shape (..., n, components)
     """
     m, components = space.dim // space.component_dim, space.component_dim
     # One matrix product evaluates the whole batch, with the functions on the last axis.
     coeffs = coeffs.reshape(coeffs.shape[:-1] + (m, components)).swapaxes(-1, -2)
     values = matmul(coeffs.reshape(-1, m), space.dg.function_basis[:, :m].T)
-    values = values.reshape(coeffs.shape[:-1] + (space.dg.n,)).swapaxes(-1, -2)
-    return values.reshape(coeffs.shape[:-2] + (space.dg.n * components,))
+    return values.reshape(coeffs.shape[:-1] + (space.dg.n,)).swapaxes(-1, -2)

@@ -6,74 +6,61 @@ Diffusion Geometry is a Python framework for computing differential geometry on 
 
 This software implements the methods described in the paper *Computing Diffusion Geometry* (Jones & Lanners, 2026).
 
-<!-- ## Key Features
-
-*   **Vector Calculus**: Compute gradients, divergence, and Laplacians on raw data.
-*   **Riemannian Geometry**: Estimate geodesic distances, metrics, and curvature directly from point clouds.
-*   **Topological Data Analysis**: Compute de Rham cohomology, circular coordinates, and perform Morse Theory analysis orders of magnitude faster than persistent homology.
-*   **Mesh-Free PDEs**: Solve Heat, Wave, and Geodesic Distance equations.
-*   **Visualisation**: Interactive 3D plotting for scalar fields, vector fields, and forms. -->
-
 **New in 0.2:** faster operators, PyTorch with GPUs and gradients, curvature, and maps
 between samples. Some defaults have changed, so read the [release notes](CHANGELOG.md)
 before upgrading.
 
 ## Installation
 
+From the root of this repository, with Python 3.10 or later:
+
 ```bash
 pip install -e .
 ```
 
-### Dependencies
+This installs numpy, scipy, scikit-learn, opt_einsum and threadpoolctl. Add an extra for more:
 
-- **numpy**: Numerical computing.
-- **scipy**: Scientific computing and sparse matrices.
-- **opt_einsum**: Optimized Einstein summation.
-- **scikit-learn**: Nearest neighbor search and utilities.
-- **threadpoolctl**: Sharing work between CPU threads.
-- **torch**: (Optional) GPUs and gradients, see [TORCH.md](TORCH.md).
-- **pykeops**: (Optional) Faster exact neighbour search on large point clouds.
-- **plotly**: (Optional) Interactive figures.
-- **pytest**: (Optional) For running tests.
+| Extra | Gives you |
+|---|---|
+| `pip install -e ".[plot]"` | Interactive figures with plotly, in `diffusion_geometry.visualisation` |
+| `pip install -e ".[torch]"` | GPUs and gradients, see [TORCH.md](TORCH.md) |
+| `pip install -e ".[keops]"` | Faster exact neighbour search on large point clouds |
+| `pip install -e ".[test]"` | The test suite, run with `pytest` |
 
 ## Quick Start
 
-Compute the gradient of a function on a noisy point cloud:
-
 ```python
 import numpy as np
-import diffusion_geometry as dg
+from diffusion_geometry import DiffusionGeometry
 
-# 1. Load Data (e.g., a noisy torus)
-# shape: (n_points, 3)
-points = np.load("torus_points.npy")
-values = points[:, 2]  # Scalar signal (e.g., height)
+# 2000 random points on a torus, shape (n, 3)
+u, v = np.random.default_rng(0).uniform(0, 2 * np.pi, (2, 2000))
+points = np.stack(
+    ((2 + np.cos(v)) * np.cos(u), (2 + np.cos(v)) * np.sin(u), np.sin(v)), axis=1
+)
 
-# 2. Initialize Geometry
-model = dg.DiffusionGeometry.from_point_cloud(points)
+dg = DiffusionGeometry.from_point_cloud(points)
 
-# 3. Create a Function
-f = model.function(values)
+f = dg.function(points[:, 2])  # the height of each point
+gradient = f.grad()  # a VectorField
+arrows = gradient.to_ambient()  # its value at each point, shape (n, 3)
+laplacian = f.laplacian()  # a Function
 
-# 4. Compute Calculus Operations
-grad_f = f.grad()            # Returns a VectorField
-laplacian_f = f.laplacian()  # Returns a Function
-
-# 5. Spectra of geometric Laplacians (on 1-forms / vector fields)
-hodge_eigenvalues, hodge_eigenvectors = model.laplacian(1).spectrum()
-
-connection_laplacian = model.levi_civita.adjoint @ model.levi_civita
-connection_eigenvalues, connection_eigenvectors = connection_laplacian.spectrum()
+# Low eigenvalues of the Hodge Laplacian on 1-forms
+eigenvalues, forms = dg.laplacian(1).spectrum()
 ```
 
-<!-- ## Core Concepts
+## Where to read next
 
-The core idea is to avoid the "Manifold Hypothesis" and instead use the **Carré du Champ** operator ($\Gamma$) derived from a diffusion process.
-
-1. **Heat Kernel**: We construct a graph where edges represent the probability of heat diffusion between points.
-2. **Markov Chain**: This graph defines a random walk (Markov chain) on the data.
-3. **Carré du Champ**: We use the covariance of the random walk to estimate the local geometry (metric).
-4. **Calculus**: All geometric objects (gradients, curvature, topology) are computed statistically from this operator. -->
+1. The [introductory notebooks](intro_notebooks), in order, explain functions, vector
+   fields, forms, metrics and operators.
+2. [diffusion_geometry.py](diffusion_geometry/core/geometry/diffusion_geometry.py) has the
+   class `DiffusionGeometry`. Its constructors and operators are the main interface.
+3. [tensors](diffusion_geometry/tensors) has one file for each kind of field, and
+   [differential_operators](diffusion_geometry/operators/differential_operators) one for
+   each formula.
+4. [methods](methods) has applications (curvature, geodesics and differential equations),
+   and [figures](figures) the notebooks for the paper. Neither is installed with the package.
 
 ## Reference
 

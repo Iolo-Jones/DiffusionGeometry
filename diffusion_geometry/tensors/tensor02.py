@@ -1,6 +1,4 @@
-"""
-General (0,2)-tensor for diffusion geometry.
-"""
+"""(0,2)-tensors, general and symmetric, and their spaces."""
 
 from __future__ import annotations
 
@@ -11,14 +9,19 @@ import numpy as np
 
 from diffusion_geometry import operators
 from diffusion_geometry._array import contract
-from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-from diffusion_geometry.utils.basis_utils import symmetrise_tensor_coeffs
+from diffusion_geometry.core import gamma_02, gamma_02_sym
+from diffusion_geometry.utils.basis_conversions import _to_pointwise_basis
+from diffusion_geometry.utils.basis_utils import (
+    expand_symmetric_tensor_coeffs,
+    symmetrise_tensor_coeffs,
+)
+
+from .space import BaseTensorSpace
+from .tensor import Tensor
+from .vector_field import VectorField
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors import Tensor02Sym
-
-    from .tensor02_space import Tensor02Space
 
 
 class Tensor02(Tensor):
@@ -53,9 +56,8 @@ class Tensor02(Tensor):
             not self.batch_shape
         ), "to_ambient only supports unbatched Tensor02 objects."
 
-        # TODO: this is not correct - use ambient coords
-        data = self.to_pointwise_basis().reshape(self.dg.n, self.dg.dim, self.dg.dim)
-        gamma = self.dg.cache.gamma_coords_regularised
+        data = self._pointwise.reshape(self.dg.n, self.dg.dim, self.dg.dim)
+        gamma = self.dg.cache.gamma_ambient
 
         # Raise both covariant indices: T_ij ↦ Γ(x_a, x_i) Γ(x_b, x_j) T_ij
         # Shape: (n, d, d), (n, d, d), (n, d, d) -> (n, d, d)
@@ -86,8 +88,6 @@ class Tensor02(Tensor):
             return self.operator(X)
 
         # --- Bilinear form: two arguments ---
-        from diffusion_geometry.tensors import VectorField
-
         if not isinstance(X, VectorField) or not isinstance(Y, VectorField):
             raise TypeError("α(X, Y) expects two VectorField arguments.")
         assert (
@@ -182,3 +182,126 @@ class Tensor02(Tensor):
     def T(self) -> "Tensor02":
         """Alias for transpose()."""
         return self.transpose()
+
+
+class Tensor02Space(BaseTensorSpace):
+    """
+    Space of general (0,2)-tensors Ω⁰²(M).
+
+    General (0,2)-tensors have dim² independent components per point. Compare with Tensor02SymSpace
+    for symmetric tensors which use fewer components.
+    """
+
+    element = Tensor02
+
+    @property
+    def component_dim(self) -> int:
+        return self.dg.dim**2
+
+    def components(self, fields) -> np.ndarray:
+        """
+        Pointwise carré du champ components for (0,2)-tensors, Γ(dxᵢ ⊗ dxⱼ, dxₖ ⊗ dxₗ) = Γⁱᵏ(x) Γʲˡ(x).
+        """
+        return gamma_02(fields.gamma_coords)
+
+    def metric_apply(self, a_coeffs, b_coeffs) -> np.ndarray:
+        """
+        Pointwise g(A, B) = ∑ A_jk Γʲᴶ Γᵏᴷ B_JK, without the dim² × dim² matrices Γʲᴶ Γᵏᴷ.
+        """
+        shape, gamma = (self.dg.n, self.dg.dim, self.dg.dim), self.dg.cache.gamma_coords
+        a, b = (
+            _to_pointwise_basis(coeffs, self).reshape(coeffs.shape[:-1] + shape)
+            for coeffs in (a_coeffs, b_coeffs)
+        )
+        return self.dg._regularise(contract("...pjk,pjJ,pkK,...pJK->...p", a, gamma, gamma, b))
+
+
+class Tensor02Sym(Tensor):
+    """
+    A symmetric (0,2)-tensor S ∈ Sym²(Ω¹(M)).
+
+    Symmetric (0,2)-tensors are represented as linear combinations of the basis
+    of symmetric products {φ_i (dx_j ⊗ dx_k + dx_k ⊗ dx_j)}.
+    """
+
+    # -------------------------------------------------------------------------
+    # Factory methods
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _space_on(dg: "DiffusionGeometry") -> "Tensor02SymSpace":
+        return dg.tensor02sym_space
+
+    # -------------------------------------------------------------------------
+    # Properties
+    # -------------------------------------------------------------------------
+
+    @cached_property
+    def full_tensor(self) -> "Tensor02":
+        """Full (0,2)-tensor view of this symmetric tensor, cached."""
+        coeffs_full = expand_symmetric_tensor_coeffs(self.coeffs, self.dg.dim)
+        return self.dg.tensor02_space.wrap(coeffs_full)
+
+    # -------------------------------------------------------------------------
+    # Ambient space action
+    # -------------------------------------------------------------------------
+
+    def to_ambient(self) -> np.ndarray:
+        """Embed symmetric tensor into full (0,2)-tensor space, then convert."""
+        return self.full_tensor.to_ambient()
+
+    # -------------------------------------------------------------------------
+    # Action
+    # -------------------------------------------------------------------------
+
+    def __call__(self, X, Y=None):
+        """Delegate to the cached full (0,2)-tensor representation."""
+        return self.full_tensor(X, Y)
+
+    @cached_property
+    def operator(self) -> "operators.LinearOperator":
+        """Operator form α^{op}: 𝔛(M) → 𝔛(M), computed via full tensor."""
+        return self.full_tensor.operator
+
+    # -------------------------------------------------------------------------
+    # Transpose
+    # -------------------------------------------------------------------------
+
+    def transpose(self) -> "Tensor02Sym":
+        """
+        Return the transpose of this symmetric (0,2)-tensor.
+
+        Since the tensor is symmetric, T^T = T, so this returns self.
+        """
+        return self
+
+    @property
+    def T(self) -> "Tensor02Sym":
+        """Alias for transpose()."""
+        return self.transpose()
+
+
+class Tensor02SymSpace(BaseTensorSpace):
+    """
+    Space of symmetric (0,2)-tensors Sym²(Ω¹(M)) ⊂ Ω⁰²(M).
+
+    Symmetric tensors have dim*(dim+1)/2 independent components per point,
+    fewer than the dim² used by general (0,2)-tensors.
+    """
+
+    element = Tensor02Sym
+
+    @property
+    def component_dim(self) -> int:
+        return self.dg.dim * (self.dg.dim + 1) // 2
+
+    def components(self, fields) -> np.ndarray:
+        """
+        Pointwise metric components for symmetric (0,2)-tensors.
+        """
+        return gamma_02_sym(fields.gamma_coords)
+
+    def metric_apply(self, a_coeffs, b_coeffs) -> np.ndarray:
+        """Pointwise g(A, B) of the full (0,2)-tensors."""
+        a, b = (expand_symmetric_tensor_coeffs(c, self.dg.dim) for c in (a_coeffs, b_coeffs))
+        return self.dg.tensor02_space.metric_apply(a, b)

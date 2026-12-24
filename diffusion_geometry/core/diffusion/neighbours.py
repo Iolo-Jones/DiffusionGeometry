@@ -7,15 +7,8 @@ import numpy as np
 from scipy.spatial import KDTree
 from sklearn.neighbors import NearestNeighbors
 
-from diffusion_geometry._array import (
-    asarray,
-    blas_threads,
-    indices,
-    is_torch,
-    namespace,
-    row_blocks,
-    to_numpy,
-)
+from diffusion_geometry._array import asarray, indices, is_torch, namespace, to_numpy
+from diffusion_geometry._blocks import blas_threads, row_blocks
 
 # From this many points on, comparing all pairs in blocks on a GPU takes over half a
 # second. A tree or KeOps is then up to ten times faster, which repays the half second

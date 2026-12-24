@@ -1,5 +1,9 @@
 import pytest
 import numpy as np
+from scipy import sparse
+
+from diffusion_geometry.core import knn_graph, markov_chain
+from diffusion_geometry import DiffusionGeometry
 from diffusion_geometry.operators import LinearOperator, identity, zero
 
 
@@ -49,7 +53,6 @@ def test_inverse_full_rank(setup_geom):
 
     # L * L^-1 should be identity (if full rank)
     res = op_noisy @ op_inv
-    expected = identity(space)
 
     # Note: since the operator might be restricted by the basis,
     # we check consistency on the subspace.
@@ -368,3 +371,49 @@ def test_spectral_actions_require_self_adjoint_endomorphisms():
             energy.heat_flow(1)
         with pytest.raises(ValueError):
             energy.harmonic_projection(tol=0.1)
+
+
+def test_repeated_real_eigenvalues_are_sorted():
+    # Rounding gives some repeated eigenvalues a small imaginary part.
+    i = np.arange(8)
+    edges = np.stack((np.r_[i, (i + 1) % 8], np.r_[(i + 1) % 8, i]))
+    space = DiffusionGeometry.from_edges(edges).function_space
+    values = np.array([-3.0, -3, -3, 1, 2, 2, 4, 5])
+    for seed in range(10):
+        change = np.random.default_rng(seed).normal(size=(8, 8))
+        matrix = change @ np.diag(values) @ np.linalg.inv(change)
+        found = LinearOperator(space, space, strong_matrix=matrix).spectrum(eigvals_only=True)
+        np.testing.assert_allclose(found, values, atol=1e-3)
+
+
+def test_conjugate_eigenvalues_have_a_fixed_order():
+    i = np.arange(40)
+    edges = np.stack((np.r_[i, (i + 1) % 40], np.r_[(i + 1) % 40, i]))
+    space = DiffusionGeometry.from_edges(edges).function_space
+    # Twenty plane rotations with speeds c have eigenvalues -ic and ic.
+    speeds = np.arange(1.0, 21)
+    rotations = np.kron(np.diag(speeds), [[0, 1], [-1, 0]])
+    found = LinearOperator(space, space, strong_matrix=rotations).spectrum(eigvals_only=True)
+    np.testing.assert_allclose(found, 1j * np.stack((-speeds, speeds), axis=1).ravel(), atol=1e-9)
+
+
+def test_apply_and_compose_sparse_weak_matrices(setup_geom):
+    dense = setup_geom.laplacian(0)
+    space = dense.domain
+    op = LinearOperator(space, space, weak_matrix=sparse.csc_matrix(dense.weak))
+    f = space.wrap(np.arange(1.0, space.dim + 1))
+    np.testing.assert_allclose(op(f).coeffs, dense(f).coeffs)
+    np.testing.assert_allclose((op @ dense).weak, (dense @ dense).weak)
+    np.testing.assert_allclose((dense @ op).weak, (dense @ dense).weak)
+
+
+def test_laplacian_of_single_precision_fields_is_self_adjoint():
+    for seed in range(12):
+        x = np.random.default_rng(seed).normal(size=(400, 3)).astype(np.float32)
+        distances, neighbours = knn_graph(x, 16)
+        kernel, _ = markov_chain(distances, neighbours)
+        dg = DiffusionGeometry.from_knn_kernel(
+            neighbours, kernel.astype(np.float32), x,
+            function_basis=np.c_[np.ones(400), x, x**2].astype(np.float32),
+        )
+        assert dg.laplacian(1).is_self_adjoint and dg.laplacian(2).is_self_adjoint

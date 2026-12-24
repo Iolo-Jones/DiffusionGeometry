@@ -1,8 +1,4 @@
-"""
-Vector field tensor for diffusion geometry.
-
-Represents a vector field.
-"""
+"""Vector fields and their space."""
 
 from __future__ import annotations
 
@@ -12,14 +8,15 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from diffusion_geometry import operators
-from diffusion_geometry._array import asarray, contract, is_torch, namespace
-from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
+from diffusion_geometry._array import asarray, contract, is_torch, matmul, namespace
+
+from .function import Function
+from .space import BaseTensorSpace
+from .tensor import Tensor
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors import Form, Function, Tensor02
-
-    from .vector_field_space import VectorFieldSpace
+    from diffusion_geometry.tensors import Form, Tensor02
 
 
 class VectorField(Tensor):
@@ -66,7 +63,7 @@ class VectorField(Tensor):
         quiver_map = contract("pi,pab->paib", basis, dg.cache.gamma_coords)
         A = quiver_map.reshape(dg.n * dg.dim, dg.n_coefficients * dg.dim)
         if is_torch(A):
-            solution = (namespace(A).linalg.pinv(A, rtol=dg.rcond) @ data_flat.T).T
+            solution = matmul(namespace(A).linalg.pinv(A, rtol=dg.rcond), data_flat.T).T
         else:
             solution = np.linalg.lstsq(A, data_flat.T, rcond=dg.rcond)[0].T
 
@@ -139,8 +136,6 @@ class VectorField(Tensor):
 
     def __matmul__(self, f):
         """Shorthand for calling the vector field on a function."""
-        from diffusion_geometry.tensors import Function
-
         if isinstance(f, Function):
             return self.__call__(f)
         return NotImplemented
@@ -156,3 +151,27 @@ class VectorField(Tensor):
     def levi_civita(self) -> "Tensor02":
         """Apply the Levi-Civita connection ∇ : 𝔛(M) ↦ Ω⁰²(M)."""
         return self.dg.levi_civita(self)
+
+
+class VectorFieldSpace(BaseTensorSpace):
+    """
+    Space of vector fields 𝔛(M).
+
+    Vector fields have dim components per point, stored as n1 * dim coefficients.
+    """
+
+    element = VectorField
+
+    @property
+    def degree(self) -> int:
+        return 1
+
+    @property
+    def component_dim(self) -> int:
+        return self.dg.dim
+
+    def components(self, fields) -> np.ndarray:
+        """
+        Pointwise carré du champ components for vector fields, Γ(dxᵢ, dxⱼ).
+        """
+        return fields.gamma_coords

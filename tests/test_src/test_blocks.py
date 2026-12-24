@@ -4,7 +4,7 @@ from opt_einsum import contract
 from threadpoolctl import threadpool_limits
 
 from diffusion_geometry import DiffusionGeometry
-from diffusion_geometry._array import _blas, integrate, map_blocks, map_rows
+from diffusion_geometry._blocks import _blas, integrate, map_blocks, map_rows
 from diffusion_geometry.core.diffusion.carre_du_champ import carre_du_champ_knn
 from diffusion_geometry.core import knn_graph
 

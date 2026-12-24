@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 
-# from diffusion_geometry.core import DiffusionGeometry
+from diffusion_geometry import DiffusionGeometry
 
 
 def test_metric_batching(setup_geom):
@@ -103,3 +103,27 @@ def test_bilinear_operator_batching(setup_geom):
     )
     with pytest.raises(AssertionError, match="Batch shape mismatch"):
         dg.lie_bracket(X_batch, Y_mismatch)
+
+
+@pytest.mark.parametrize("method", ["diffusion", "bandlimit", "none"])
+def test_regularised_pairings_match_single_tensors(method):
+    x = np.random.default_rng(0).normal(size=(60, 3))
+    dg = DiffusionGeometry.from_point_cloud(
+        x, knn_kernel=12, n_function_basis=10, regularisation_method=method
+    )
+    X = dg.vector_field(np.stack([x, 2 * x, x**2]))
+    T = X.levi_civita()
+    for i in range(3):
+        np.testing.assert_allclose(dg.g(X, X)[i], dg.g(X[i], X[i]))
+        np.testing.assert_allclose(X.flat()(X)[i], X[i].flat()(X[i]))
+        np.testing.assert_allclose(T.pointwise_norm()[i], T[i].pointwise_norm())
+        np.testing.assert_allclose(T(X, X)[i], T[i](X[i], X[i]))
+
+
+def test_empty_batches_have_pointwise_values(setup_geom):
+    # For example, when no eigenvalue passes a test.
+    dg = setup_geom
+    for space in (dg.function_space, dg.vector_field_space, dg.tensor02_space):
+        empty = space.zeros((0,))
+        assert empty.to_pointwise_basis().shape == (0, dg.n * space.component_dim)
+        assert (empty * dg.function(np.ones(dg.n))).coeffs.shape == (0, space.dim)

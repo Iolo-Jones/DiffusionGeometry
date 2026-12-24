@@ -5,14 +5,13 @@ import pytest
 from diffusion_geometry import DiffusionGeometry
 from diffusion_geometry.visualisation import (
     hodge_star_2_form,
-    linked_html,
-    match_scene_ranges,
     plot_2form_2d,
     plot_2form_3d,
     plot_3form_3d,
     plot_quiver_3d,
     plot_scatter_3d,
 )
+from figures.paper_plots import linked_html, match_scene_ranges
 
 
 def test_match_scene_ranges_uses_union_of_data():

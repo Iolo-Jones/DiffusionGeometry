@@ -70,6 +70,15 @@ convention.
 - NumPy functions such as `np.add(array, tensor)` no longer accept `where` or `out`.
 - The unused `hessian_operator`, `hessian_02_weak`, `levi_civita_11_weak` and
   `regularise_bandlimit` are gone.
+- Import tensors from `diffusion_geometry` or `diffusion_geometry.tensors`. Each kind now
+  has one file, so paths like `diffusion_geometry.tensors.functions.function` are gone.
+- Tensor spaces no longer have a `metric`, an array of n times the square of the space's
+  dimension. Use `space.metric_apply(a, b)` for the pointwise metric of two tensors. The
+  functions `metric` and `gram` in `diffusion_geometry.tensors` are gone. Use `space.gram`.
+- `cache.hessian_functions` holds each pair of coordinates i ≤ j once.
+- `overpic_labels`, `plot_ellipsoids`, `plot_hessian_eig_lines` and `plot_heatmap_2d` moved
+  from `visualisation` to [figures/paper_plots.py](figures/paper_plots.py), with the figures
+  that use them.
 - `compound_matrix(gamma, k)` replaces `gamma_compound(gamma, k)[1]`, and
   `cache.gamma_coords_compound(k)` returns only the determinants.
 - A custom tensor space defines `components(fields)` instead of `cdc_components`,
@@ -79,6 +88,12 @@ convention.
 
 ## Corrections
 
+- With many separate clusters, the default basis missed some of the functions that are
+  constant on each one. It found 4 of 20 in 0.1. It now finds them all, so the zero
+  eigenvalues of the Laplacian count the clusters, up to the size of the basis.
+- `solve_differential_operator` in `methods/pde.py` was right only at time 0. Heat
+  flow on a square was 36% off at t = 0.2, and the wave equation much further.
+- `methods/geodesics.py` works again, and so does its option `reg=True`.
 - The automatic bandwidth depended on the units of the data. Shrinking a torus by
   100 made its first eigenvalue 200 times too small. Very dense samples were affected
   too. Other results move by about 1%.
@@ -88,7 +103,15 @@ convention.
 - Integer function bases gave wrong Laplacians on graphs.
 - In more than 256 dimensions, derivatives of k-forms with k > 0 used the wrong
   components or raised an error.
+- Pointwise metrics and pairings of a batch of tensors mixed up the points. They now
+  agree with those of each tensor alone.
+- `to_ambient()` of a (0,2)-tensor used smoothed immersion coordinates. It now uses the
+  ambient coordinates, as for forms.
 - Norms conjugate complex coefficients. The pointwise norm of i f was zero.
+- Real spectra of operators that are not self-adjoint are sorted in increasing order. Some
+  were sorted by absolute value.
+- Subtracting unsigned integers from a function wrapped around.
+- Elements of equal direct sums can be added.
 - The inverse of a real operator is real, even if its eigenvalues are complex.
 - Too many repeated points raise an error that explains the zero bandwidth.
 - Neighbours in more than 8 dimensions lost accuracy far from the origin.
@@ -101,11 +124,14 @@ coefficients. The CPU runs used eight threads of an Intel Xeon Gold 6326.
 
 | | 0.1 | 0.2, NumPy | 0.2, A10 GPU |
 |---|---:|---:|---:|
-| Build the geometry and its basis | 0.74 | 0.68 | 0.14 |
+| Build the geometry and its basis | 0.74 | 1.1 | 0.14 |
 | Spectrum of the 1-form Laplacian | 1.68 | 0.059 | 0.027 |
 | d and up-Laplacian on 2-forms | 2.09 | 0.062 | 0.034 |
-| Hessian | 2.40 | 0.21 | 0.038 |
+| Hessian | 2.40 | 0.20 | 0.038 |
 | Levi-Civita connection | 0.45 | 0.054 | 0.006 |
+
+With NumPy, a third of the time to build goes on checking that the basis missed no
+repeated eigenvalue.
 
 The [benchmark](benchmarks/README.md#how-long-does-a-hodge-spectrum-take) compares
 versions, numbers of CPUs and a GPU:

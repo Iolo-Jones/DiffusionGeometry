@@ -6,7 +6,8 @@ they need the dimension d of the manifold, and an isometric immersion x. See
 Manifold Diffusion Geometry, https://arxiv.org/abs/2411.04100.
 """
 
-from diffusion_geometry._array import contract, map_rows, namespace
+from diffusion_geometry._array import contract, namespace
+from diffusion_geometry._blocks import map_rows
 
 
 def tangent_frame(dg, d):

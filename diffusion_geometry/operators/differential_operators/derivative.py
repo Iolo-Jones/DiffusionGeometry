@@ -1,5 +1,6 @@
 
-from diffusion_geometry._array import asarray, contract, indices, integrate
+from diffusion_geometry._array import asarray, contract, indices
+from diffusion_geometry._blocks import integrate
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 

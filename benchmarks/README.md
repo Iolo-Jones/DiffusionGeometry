@@ -137,6 +137,8 @@ lines for more CPUs. The lower row shows time against the number of CPUs.
   With 32 neighbours this truncates the kernel for large n. The figure measures
   speed, and its eigenvalues are not estimates for the torus.
 - NumPy uses float64 and torch float32.
+- The NumPy times with eigenfunctions are from before the basis was checked for missed
+  repeated eigenvalues. For 10,000 points the check adds about 0.35 s with eight threads.
 
 Run `python -m benchmarks.hodge_spectrum numpy` (or `cpu`, `cuda`) for timings
 on your hardware. The measurements are in [hodge_spectrum.csv](hodge_spectrum.csv).

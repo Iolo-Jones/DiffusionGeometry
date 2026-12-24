@@ -1,4 +1,4 @@
-from diffusion_geometry._array import integrate
+from diffusion_geometry._blocks import integrate
 
 
 def levi_civita_02_weak(

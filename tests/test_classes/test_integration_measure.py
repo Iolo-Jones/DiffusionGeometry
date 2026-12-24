@@ -79,7 +79,7 @@ def test_constructor_bandlimit_uses_selected_weights():
     )
     residual = x - dg.immersion_coords
     np.testing.assert_allclose(u.T @ (dg.measure[:, None] * residual), 0, atol=1e-12)
-    np.testing.assert_allclose(dg._regularise(dg.immersion_coords), dg.immersion_coords)
+    np.testing.assert_allclose(dg.triple.regularise(dg.immersion_coords), dg.immersion_coords)
     q = dg.function_space.orthonormal_basis
     np.testing.assert_allclose(q.T @ dg.function_space.gram @ q, np.eye(2), atol=1e-12)
 
@@ -89,3 +89,14 @@ def test_nearly_orthonormal_trials_still_solve_the_weighted_system():
     values = np.ones(2)
     fitted = dg.function(values).to_pointwise_basis()
     np.testing.assert_allclose(fitted, values, rtol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [bool, np.uint8, float])
+def test_kernel_measure_of_small_integer_weights(dtype):
+    star = np.zeros((300, 300), dtype=dtype)
+    star[0, 1:] = star[1:, 0] = 1
+    dg = DiffusionGeometry.from_sparse_matrix(
+        sparse.csr_matrix(star), np.arange(300.0)[:, None], measure="kernel",
+        function_basis=np.ones((300, 1)),
+    )
+    np.testing.assert_allclose(dg.measure[0], 0.5)

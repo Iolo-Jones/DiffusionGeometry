@@ -28,9 +28,9 @@ class BilinearOperator:
         weak_tensor: np.ndarray | None = None,
         strong_tensor: np.ndarray | None = None,
     ):
-        self._domain_a = domain_a
-        self._domain_b = domain_b
-        self._codomain = codomain
+        self.domain_a = domain_a
+        self.domain_b = domain_b
+        self.codomain = codomain
         self._weak = weak_tensor
         self._strong = strong_tensor
 
@@ -46,21 +46,6 @@ class BilinearOperator:
     # -------------------------------------------------------------------------
     # Properties
     # -------------------------------------------------------------------------
-
-    @property
-    def domain_a(self) -> "BaseTensorSpace":
-        """The first input space V."""
-        return self._domain_a
-
-    @property
-    def domain_b(self) -> "BaseTensorSpace":
-        """The second input space U."""
-        return self._domain_b
-
-    @property
-    def codomain(self) -> "BaseTensorSpace":
-        """The output space W."""
-        return self._codomain
 
     @property
     def shape(self) -> tuple[int, int, int]:

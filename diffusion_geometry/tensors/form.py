@@ -1,8 +1,4 @@
-"""
-Differential form tensor for diffusion geometry.
-
-Represents a differential k-form.
-"""
+"""Differential k-forms and their spaces."""
 
 from __future__ import annotations
 
@@ -12,17 +8,19 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from diffusion_geometry._array import asarray, contract, eye, indices
-from diffusion_geometry.tensors.base_tensor.base_tensor import Tensor
-from diffusion_geometry.tensors.tensor02.tensor02 import Tensor02
 from diffusion_geometry.utils.basis_conversions import _from_pointwise_basis
 from diffusion_geometry.utils.basis_utils import (
     form_to_ambient_polyvector,
     get_wedge_product_indices,
 )
 
+from .space import BaseTensorSpace
+from .tensor import Tensor
+from .vector_field import VectorField
+
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
-    from diffusion_geometry.tensors import Function, VectorField
+    from diffusion_geometry.tensors import Tensor02
 
 
 def _wedge_product(a: "Form", b: "Form") -> "Form":
@@ -51,9 +49,7 @@ def _wedge_product(a: "Form", b: "Form") -> "Form":
 
     # (α ∧ β)_K = ∑ sgn(I, J) α_I β_J at each point, over all splits of K into I and J.
     _, left, right, signs = get_wedge_product_indices(dg.dim, a.degree, b.degree)
-    a_values = a.to_pointwise_basis().reshape(a.batch_shape + (dg.n, -1))
-    b_values = b.to_pointwise_basis().reshape(b.batch_shape + (dg.n, -1))
-    terms = a_values[..., indices(left, a_values)] * b_values[..., indices(right, b_values)]
+    terms = a._pointwise[..., indices(left, a.coeffs)] * b._pointwise[..., indices(right, b.coeffs)]
     terms = terms * asarray(signs.copy(), dg.function_basis)
     # The splits of one K are consecutive.
     return dg.form(terms.reshape(terms.shape[:-1] + (comb(dg.dim, k), -1)).sum(-1), k)
@@ -89,11 +85,8 @@ def _tensor_product_1_forms(a: "Form", b: "Form") -> "Tensor02":
     assert (
         a.degree == 1 and b.degree == 1
     ), "Tensor product is only defined for 1-forms."
-    dg = a.dg
-    a_values = a.to_pointwise_basis().reshape(a.batch_shape + (dg.n, dg.dim))
-    b_values = b.to_pointwise_basis().reshape(b.batch_shape + (dg.n, dg.dim))
-    products = contract("...pi,...pj->...pij", a_values, b_values)
-    return dg.tensor02(products.reshape(products.shape[:-2] + (-1,)))
+    products = contract("...pi,...pj->...pij", a._pointwise, b._pointwise)
+    return a.dg.tensor02(products.reshape(products.shape[:-2] + (-1,)))
 
 
 class Form(Tensor):
@@ -242,8 +235,6 @@ class Form(Tensor):
         """
         if self.degree != 1:
             raise TypeError("Only 1-forms can act on vector fields.")
-        from diffusion_geometry.tensors import VectorField
-
         if not isinstance(X, VectorField):
             raise TypeError("Expected a VectorField as the argument.")
         assert (
@@ -299,3 +290,38 @@ class Form(Tensor):
 
         harmonic_part = self - exact_part - coexact_part
         return exact_potential, coexact_potential, harmonic_part
+
+
+class FormSpace(BaseTensorSpace):
+    """
+    Space of differential k-forms Ωᵏ(M).
+
+    Forms of degree k have C(dim, k) components per point.
+    """
+
+    element = Form
+
+    def __init__(self, dg: "DiffusionGeometry", degree: int) -> None:
+        super().__init__(dg)
+        assert (
+            1 <= degree <= dg.dim
+        ), f"Form degree k={degree} must be between 1 and {dg.dim}"
+        self._degree = degree
+
+    def __repr__(self) -> str:
+        return f"FormSpace(degree={self.degree}, dim={self.dim})"
+
+    @property
+    def degree(self) -> int:
+        """Degree of the differential forms."""
+        return self._degree
+
+    @property
+    def component_dim(self) -> int:
+        return comb(self.dg.dim, self.degree)
+
+    def components(self, fields) -> np.ndarray:
+        """
+        Pointwise carré du champ components for k-forms, Γᵏ(x) = (Γ(x; dx_J1, dx_J2)) with J1, J2 in C(d, k).
+        """
+        return fields.gamma_coords_compound(self.degree)

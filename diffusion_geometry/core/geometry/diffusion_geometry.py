@@ -14,13 +14,12 @@ from diffusion_geometry._array import (
     eye,
     index_sum,
     indices,
-    integrate,
     is_complex,
     is_torch,
     namespace,
-    row_blocks,
     sqrt_nonnegative,
 )
+from diffusion_geometry._blocks import integrate, row_blocks
 from diffusion_geometry.core import (
     ImmersedMarkovTriple,
     build_symmetric_kernel_matrix,
@@ -116,9 +115,9 @@ class DiffusionGeometry:
         """Mass μᵢ of each sample point, in the same order as the data."""
         return self.triple.measure
 
-    @property
-    def _regularise(self):
-        return self.triple.regularise
+    def _regularise(self, values):
+        """Smooth pointwise values of shape [..., n]."""
+        return self.triple.regularise(values.swapaxes(0, -1)).swapaxes(0, -1)
 
     # -------------------------------------------------------------------------
     # Constructors from different data sources
@@ -400,7 +399,7 @@ class DiffusionGeometry:
 
         # After one step from a uniform start, μⱼ = ∑ᵢ Pᵢⱼ / n.
         measure = integration_weights(
-            measure, n, kernel, degrees=partial(index_sum, kernel, edge_index[0], n)
+            measure, n, kernel, degrees=lambda: index_sum(1.0 * kernel, edge_index[0], n)
         )
         if function_basis is None:
             function_basis = eye(n, kernel)
@@ -782,6 +781,7 @@ class DiffusionGeometry:
             self.cache.hessian_functions,
             self.triple.measure,
             self.n_coefficients,
+            self.dim,
         )
         return operators.LinearOperator(
             domain=self.function_space,
@@ -852,11 +852,11 @@ class DiffusionGeometry:
         Parameters
         ----------
         X, Y, Z, W : VectorField
-            Vector fields to evaluate the Riemann curvature tensor on.
+            Single vector fields, not batches.
 
         Returns
         -------
-        curvature : np.ndarray, shape (..., n)
+        curvature : np.ndarray, shape (n,)
             The Riemann curvature tensor evaluated at each data point.
         """
         for V in (X, Y, Z, W):
@@ -885,13 +885,13 @@ class DiffusionGeometry:
         Parameters
         ----------
         X, Y : VectorField
-            Vector fields defining the plane.
+            Single vector fields that span the plane, not batches.
 
         Returns
         -------
         K : np.ndarray
             The sectional curvature evaluated at each data point.
-            Shape: [..., n]
+            Shape: [n]
         """
         for V in (X, Y):
             if V.space != self.vector_field_space:

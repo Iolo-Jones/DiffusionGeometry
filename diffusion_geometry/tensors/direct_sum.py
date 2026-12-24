@@ -1,8 +1,4 @@
-"""
-Direct sum tensor space descriptor for diffusion geometry.
-
-Represents the direct sum of multiple tensor spaces.
-"""
+"""Direct sums of tensor spaces and their elements."""
 
 from __future__ import annotations
 
@@ -13,12 +9,32 @@ import numpy as np
 from scipy import linalg
 
 from diffusion_geometry._array import is_torch, namespace
-from diffusion_geometry.tensors.base_tensor.base_tensor_space import BaseTensorSpace
 
-from .direct_sum_element import DirectSumElement
+from .space import BaseTensorSpace
+from .tensor import Tensor
 
 if TYPE_CHECKING:
     from diffusion_geometry.core import DiffusionGeometry
+
+
+class DirectSumElement(Tensor):
+    """
+    Tensor living in a direct sum of tensor spaces.
+
+    Stores coefficients for multiple tensor types concatenated along the last axis.
+    Use `unpack()` to extract individual tensor components.
+    """
+
+    def unpack(self) -> tuple[Tensor, ...]:
+        """The components of this element, one tensor for each summand space."""
+        parts = self.space.split_coeffs(self.coeffs)
+        return tuple(space.wrap(part) for space, part in zip(self.space.spaces, parts))
+
+    def to_pointwise_basis(self) -> np.ndarray:
+        """Not implemented for direct sum elements."""
+        raise NotImplementedError(
+            "Convert each component to the pointwise basis individually after unpack()."
+        )
 
 
 class DirectSumSpace(BaseTensorSpace):

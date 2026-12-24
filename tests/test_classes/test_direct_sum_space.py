@@ -200,3 +200,10 @@ def test_direct_sum_element_unpack(setup_geom):
     assert components[1].space is s2
     assert np.allclose(components[0].coeffs, coeffs1)
     assert np.allclose(components[1].coeffs, coeffs2)
+
+
+def test_add_elements_of_equal_spaces(setup_geom):
+    F, V = setup_geom.function_space, setup_geom.vector_field_space
+    a = (F + V).pack(F.wrap(np.ones(F.dim)), V.zeros())
+    b = (F + V).pack(F.zeros(), V.wrap(np.ones(V.dim)))
+    np.testing.assert_allclose((a + b).coeffs, 1)

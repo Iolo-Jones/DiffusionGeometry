@@ -245,7 +245,7 @@ def form_to_ambient_polyvector(form) -> np.ndarray:
         Shape: [n, D, ..., D]
     """
     n, d, k = form.dg.n, form.dg.dim, form.degree
-    data = form.to_pointwise_basis().reshape(n, -1)  # [n, Ck]
+    data = form._pointwise  # [n, Ck]
 
     # α_{σ(J)} = sgn(σ) α_J for every permutation σ of a multi-index J.
     perms, signs = _signed_permutations(k)

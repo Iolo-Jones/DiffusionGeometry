@@ -5,14 +5,14 @@ from itertools import combinations
 
 from diffusion_geometry.core.diffusion.carre_du_champ import compound_matrix
 from diffusion_geometry.operators import up_delta_weak
-from tests.helpers import sample_indices, flat_idx_n1Ck, flat_idx_n1d
+from tests.helpers import sample_indices, flat_idx_n1Ck
 
 
 @pytest.mark.parametrize("k", list(range(0, 7)))
 def test_up_delta_weak_k(setup_geom, k):
     dg = setup_geom
     # backend = dg.backend  # Use backend for backend-specific tests
-    n, n0, n1, d = dg.n, dg.n_function_basis, dg.n_coefficients, dg.dim
+    n, n1, d = dg.n, dg.n_coefficients, dg.dim
 
     if k >= d:
         pytest.skip(f"k={k} is not smaller than dimension d={d}")

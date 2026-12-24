@@ -4,9 +4,8 @@ Tests for all tensor product operations, including batched and unbatched cases.
 
 import numpy as np
 import pytest
-import unittest
-from opt_einsum import contract
 from scipy.special import comb
+from diffusion_geometry import DiffusionGeometry
 from diffusion_geometry.tensors import Form, Function, VectorField
 
 
@@ -30,7 +29,6 @@ def test_scalar_multiplication(setup_geom):
     assert np.allclose(scaled_right.coeffs, 2.5 * coeffs)
 
     # Batched Form * Scalar
-    batch_shape = (5,)
     coeffs_batched = np.random.rand(5, dg.n_coefficients * dg.dim)
     omega_batched = dg.form_space(1).wrap(coeffs_batched)
 
@@ -159,7 +157,7 @@ def test_tensor_product_1_forms(setup_geom):
 
     # alpha * beta -> (0,2)-tensor
     prod = alpha * beta
-    from diffusion_geometry.tensors.tensor02 import Tensor02
+    from diffusion_geometry.tensors import Tensor02
 
     assert isinstance(prod, Tensor02)
 
@@ -260,7 +258,7 @@ def test_tensor02_product(setup_geom):
 
     # Tensor02 * Function (inherited from Tensor)
     res = T * f
-    from diffusion_geometry.tensors.tensor02 import Tensor02
+    from diffusion_geometry.tensors import Tensor02
 
     assert isinstance(res, Tensor02)
     assert res.shape == T.shape
@@ -312,7 +310,7 @@ def test_division_operations(setup_geom):
 
     # Tensor02 / Function
     T = X.flat() * X.flat()
-    quotient_T = T / g
+    np.testing.assert_allclose((T / g_const).coeffs, T.coeffs / constant_val, atol=1e-5)
 
 
 def test_exhaustive_arithmetic(setup_geom):
@@ -327,7 +325,7 @@ def test_exhaustive_arithmetic(setup_geom):
     f = dg.function_space.wrap(np.random.rand(dg.n_function_basis))
     v = dg.vector_field_space.wrap(np.random.rand(dg.n_coefficients * dg.dim))
     form = dg.form_space(1).wrap(np.random.rand(dg.n_coefficients * dg.dim))
-    from diffusion_geometry.tensors.tensor02 import Tensor02
+    from diffusion_geometry.tensors import Tensor02
 
     t02 = Tensor02.from_coeffs(np.random.rand(dg.n_coefficients * dg.dim * dg.dim), dg)
     scalar = 3.0
@@ -383,7 +381,7 @@ def test_exhaustive_products(setup_geom):
     f = dg.function_space.wrap(np.random.rand(dg.n_function_basis))
     v = dg.vector_field_space.wrap(np.random.rand(dg.n_coefficients * dg.dim))
     form = dg.form_space(1).wrap(np.random.rand(dg.n_coefficients * dg.dim))
-    from diffusion_geometry.tensors.tensor02 import Tensor02
+    from diffusion_geometry.tensors import Tensor02
 
     t02 = Tensor02.from_coeffs(np.random.rand(dg.n_coefficients * dg.dim * dg.dim), dg)
     scalar = 2.0
@@ -642,3 +640,34 @@ def test_arithmetic_operations(setup_geom):
     with pytest.raises(TypeError):
         # Should return NotImplemented and eventually TypeError
         _ = X + scalar
+
+
+@pytest.mark.parametrize("reduced", [False, True])
+def test_ambient_two_tensors_match_ambient_forms(reduced):
+    x = np.random.default_rng(0).normal(size=(60, 3))
+    coords = x[:, :2] if reduced else None
+    dg = DiffusionGeometry.from_point_cloud(x, knn_kernel=12, immersion_coords=coords)
+    a, b = (dg.function(x[:, i]).d() for i in range(2))
+    product = np.einsum("pi,pj->pij", dx(dg, 0).to_ambient(), dx(dg, 1).to_ambient())
+    np.testing.assert_allclose((dx(dg, 0) * dx(dg, 1)).to_ambient(), product, atol=1e-10)
+    np.testing.assert_allclose((a * b - b * a).to_ambient(), (a ^ b).to_ambient(), atol=1e-10)
+
+
+def dx(dg, i):
+    """The form dx_i of a coordinate."""
+    return dg.form(np.tile(np.eye(dg.dim)[i], (dg.n, 1)), 1)
+
+
+def test_subtract_unsigned_integers(setup_geom):
+    f = setup_geom.function(np.ones(setup_geom.n))
+    np.testing.assert_allclose((f - np.uint8(1)).coeffs, (f - 1).coeffs, atol=1e-12)
+    np.testing.assert_allclose((f - np.array([1, 2], np.uint8)).coeffs,
+                               (f - np.array([1.0, 2.0])).coeffs, atol=1e-12)
+
+
+@pytest.mark.parametrize("other", [np.float64(2), np.ones(3)])
+def test_adding_numbers_to_a_vector_field_is_a_type_error(setup_geom, other):
+    X = setup_geom.vector_field_space.zeros()
+    for add in (lambda: X + other, lambda: other + X):
+        with pytest.raises(TypeError):
+            add()

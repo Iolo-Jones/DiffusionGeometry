@@ -5,13 +5,12 @@ from diffusion_geometry._array import (
     contract,
     index_sum,
     indices,
-    map_blocks,
-    map_rows,
     matmul,
     namespace,
     ones,
     repeat,
 )
+from diffusion_geometry._blocks import map_blocks, map_rows
 from diffusion_geometry.utils.basis_utils import (
     get_symmetric_basis_indices,
     kp1_children_and_signs,

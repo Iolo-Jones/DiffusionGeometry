@@ -476,6 +476,8 @@ def test_complex_fields_and_operators_match_numpy(device):
         yield X.operator.matrix, dg.hessian(f)(X, X)
         yield (1j * laplacian)(f).coeffs, (1j * laplacian).adjoint.matrix
         yield laplacian.shifted_resolvent(shift=0.1)(f).coeffs, laplacian.heat_flow(0.1)(f).coeffs
+        yield (dg.vector_field(1j * dg.immersion_coords, mode="reconstruct").coeffs,
+               IndexMap(dg, dg, np.arange(40)).differential(X))
 
     expected = quantities(DG.from_point_cloud(x, **options))
     results = quantities(DG.from_point_cloud(torch.tensor(x, device=device), **options))

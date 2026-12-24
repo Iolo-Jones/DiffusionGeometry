@@ -159,8 +159,8 @@ class DiffusionGeometryCache:
     @cached_property
     def hessian_functions(self) -> np.ndarray:
         """
-        Hessian matrix tensor H(φ_k)(x_i, x_j).
-        Regularised.
+        Hessian H(φ_k)(x_i, x_j) for the pairs i ≤ j, regularised.
+        Shape: [n, dim * (dim + 1) / 2, n_function_basis]
         """
         hess = operators.hessian_functions(
             self.triple.function_basis,

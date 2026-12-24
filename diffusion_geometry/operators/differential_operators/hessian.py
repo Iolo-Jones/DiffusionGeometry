@@ -1,4 +1,5 @@
-from diffusion_geometry._array import indices, integrate
+from diffusion_geometry._array import indices
+from diffusion_geometry._blocks import integrate
 from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices
 
 
@@ -27,24 +28,12 @@ def hessian_functions(u, coords, gamma_coords, gamma_mixed, cdc):
     Returns
     -------
     H : array
-        Pointwise Hessian tensor.
-        Shape: [n, d, d, n0]
+        Pointwise Hessian for the pairs i ≤ j of the symmetric tensor basis.
+        Shape: [n, d_sym, n0] where d_sym = d * (d + 1) / 2
     """
-
-    # Γ(x_i, Γ(x_j, φ_I))
-    gamma_composed_1 = cdc(coords, gamma_mixed)  # (n, d, d, n0)
-
-    # Γ(Γ(x_i, x_j), φ_I)
-    gamma_composed_2 = cdc(gamma_coords, u)  # (n, d, d, n0)
-
-    # Compute the Hessian as a 4-tensor of shape [n, d, d, n0].
-    H = 0.5 * (
-        gamma_composed_1  # Γ(x_i, Γ(x_j, φ_I))
-        + gamma_composed_1.swapaxes(1, 2)  # Γ(x_j, Γ(x_i, φ_I))
-        - gamma_composed_2  # Γ(Γ(x_i, x_j), φ_I)
-    )
-
-    return H
+    i, j = indices(get_symmetric_basis_indices(coords.shape[1]), coords).T
+    iterated = cdc(coords, gamma_mixed)  # Γ(x_i, Γ(x_j, φ_I)), of shape [n, d, d, n0]
+    return 0.5 * (iterated[:, i, j] + iterated[:, j, i] - cdc(gamma_coords[:, i, j], u))
 
 
 def hessian_coords(coords, gamma_coords, cdc):
@@ -71,7 +60,7 @@ def hessian_coords(coords, gamma_coords, cdc):
     return H
 
 
-def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
+def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients, n_coordinates):
     """
     Weak formulation of the Hessian as a symmetric (0,2)-tensor.
 
@@ -84,13 +73,15 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
         Values of the coefficient functions φ_I.
         Shape: [n, n0]
     hessian_matrix : array
-        Pointwise Hessian tensor H(φ_i)(∇x_j, ∇x_k).
-        Shape: [n, d, d, n0]
+        Pointwise Hessian H(φ_I)(∇x_j, ∇x_k) for the pairs j ≤ k.
+        Shape: [n, d_sym, n0]
     measure : array
         Measure μ.
         Shape: [n]
     n_coefficients : int
         Number of coefficient functions (n1).
+    n_coordinates : int
+        Number of coordinates d.
 
     Returns
     -------
@@ -98,10 +89,9 @@ def hessian_02_sym_weak(u, hessian_matrix, measure, n_coefficients):
         Weak symmetric Hessian operator matrix.
         Shape: [n1 * d_sym, n0]
     """
-    _, _, d, n0 = hessian_matrix.shape
-    j, k = indices(get_symmetric_basis_indices(d), u).T
+    j, k = indices(get_symmetric_basis_indices(n_coordinates), u).T
     # ⟨H(φ_I), φ_i dx_j ⊗ dx_k⟩ = ∫ φ_i H(φ_I)(∇x_j, ∇x_k) dμ
-    # p: point index, i: test coeff index, j, k: coordinate indices, I: input coeff index
-    weak = integrate("pi,pjkI,p->ijkI", u[:, :n_coefficients], hessian_matrix, measure)
+    # p: point index, i: test coeff index, J: pair (j, k), I: input coeff index
+    weak = integrate("pi,pJI,p->iJI", u[:, :n_coefficients], hessian_matrix, measure)
     # Off-diagonal entries of a symmetric tensor count twice.
-    return (weak[:, j, k] * (1 + (j != k))[:, None]).reshape(-1, n0)
+    return (weak * (1 + (j != k))[:, None]).reshape(-1, u.shape[1])

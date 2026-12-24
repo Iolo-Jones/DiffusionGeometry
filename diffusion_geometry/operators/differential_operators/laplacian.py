@@ -1,5 +1,6 @@
 
-from diffusion_geometry._array import asarray, contract, indices, integrate
+from diffusion_geometry._array import asarray, contract, indices
+from diffusion_geometry._blocks import integrate
 from diffusion_geometry.utils.basis_utils import kp1_children_and_signs
 
 
@@ -11,7 +12,7 @@ def up_delta_weak(
     compound_matrices_km1,
     measure,
     k,
-    n_coefficients=None,
+    n_coefficients,
 ):
     """
     Computes the weak up-Laplacian (up-Hodge energy) matrix on k-forms.
@@ -44,9 +45,9 @@ def up_delta_weak(
         Measure μ.
         Shape: [n]
     k : int
-        Degree of the form (0 <= k < d).
-    n_coefficients : int, optional
-        Number of coefficient functions to use for k > 0.
+        Degree of the form (1 <= k < d).
+    n_coefficients : int
+        Number of coefficient functions (n1).
 
     Returns
     -------
@@ -55,15 +56,8 @@ def up_delta_weak(
         Shape: [n1 * C_k, n1 * C_k]
     """
     n, dim, _ = gamma_mixed.shape
-    assert 0 <= k < dim, f"Form degree k={k} must be between 0 and {dim-1}"
+    assert 1 <= k < dim, f"Form degree k={k} must be between 1 and {dim-1}"
 
-    if k == 0:
-        # For 0-forms, up_w = ⟨dφ_i, dφ_I⟩ = ∫ Γ(φ_i, φ_I) dμ
-        # Shape: (n), (n, n0, n0) -> (n0, n0)
-        # p: point index, i, I: coefficient function indices
-        return integrate("p,piI->iI", measure, gamma_functions)
-
-    assert n_coefficients is not None, "n_coefficients must be provided for k > 0"
     n1 = n_coefficients
 
     if k == 1:

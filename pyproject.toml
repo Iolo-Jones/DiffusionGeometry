@@ -14,6 +14,7 @@ dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn", "threadpoolctl"]
 [project.optional-dependencies]
 torch = ["torch>=2.2"]
 keops = ["torch>=2.2", "pykeops>=2.3"]
+plot = ["plotly"]
 test = ["pytest", "plotly"]
 
 [tool.setuptools.packages.find]
