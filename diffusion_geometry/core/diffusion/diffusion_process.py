@@ -1,4 +1,5 @@
 import numpy as np
+from scipy.linalg import get_blas_funcs
 from scipy.sparse import csr_matrix, diags
 from scipy.sparse.linalg import LinearOperator, eigsh
 
@@ -242,7 +243,9 @@ def _kernel_eigenvectors(kernel, degrees, count):
 
     def remaining(v):
         # Eigenvalues lie in [-1, 1], so this moves those we found below the others.
-        return matrix @ v - 2 * (vectors @ (vectors.T @ v))
+        # Like eigsh, use SciPy's BLAS. NumPy's threads would compete with it for the CPUs.
+        gemv = get_blas_funcs("gemv", (vectors,))
+        return matrix @ v - gemv(2, vectors, gemv(1, vectors, v, trans=1))
 
     operator = LinearOperator((n, n), remaining, dtype=matrix.dtype)
     tol = np.finfo(matrix.dtype).eps ** 0.5
