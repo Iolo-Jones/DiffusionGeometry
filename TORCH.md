@@ -88,7 +88,7 @@ building a point cloud just for this calculation, which avoids the eigenproblem.
   near repeated eigenvalues and can give NaN gradients on disconnected
   graphs. Supply trials for large differentiable models. To learn a signal
   on a fixed graph, compute trials once with gradients disabled.
-- `scalar_curvature` also differentiates eigenvectors, those of Γ(xᵢ, xⱼ). Two or more
+- `scalar_curvature` in `methods/curvature.py` also differentiates eigenvectors, those of Γ(xᵢ, xⱼ). Two or more
   constant coordinates give it a repeated eigenvalue zero and NaN gradients, so
   leave such coordinates out.
 - On graphs, `from_edges` defaults to vertex indicators for both coordinates

@@ -17,7 +17,6 @@ from diffusion_geometry._array import (
     integrate,
     is_complex,
     is_torch,
-    map_rows,
     namespace,
     row_blocks,
     sqrt_nonnegative,
@@ -904,97 +903,6 @@ class DiffusionGeometry:
         xp = namespace(denominator)
         denominator = xp.where(denominator == 0, xp.finfo(denominator.dtype).eps, denominator)
         return R_XYYX / denominator
-
-    # -------------------------------------------------------------------------
-    # Curvature of the immersion
-    # -------------------------------------------------------------------------
-
-    def tangent_frame(self, d: int) -> np.ndarray:
-        """
-        Orthonormal basis e_1, ..., e_d of the estimated tangent space at each point.
-
-        On a d-dimensional manifold the matrix Γ(x_i, x_j) projects onto the tangent
-        space, so its d leading eigenvectors span it.
-
-        Parameters
-        ----------
-        d : int
-            Dimension of the manifold.
-
-        Returns
-        -------
-        frame : np.ndarray
-            Eigenvectors in the immersion coordinates, one per column.
-            Shape: [n, dim, d]
-        """
-        return self._leading_eigenspace(d)[1]
-
-    def _leading_eigenspace(self, d):
-        """The d largest eigenvalues [n, d] and eigenvectors [n, dim, d] of Γ(x_i, x_j)."""
-        if not 1 <= d <= self.dim:
-            raise ValueError(f"The dimension must be between 1 and {self.dim}, but got {d}.")
-        gamma = self.cache.gamma_coords
-        xp = namespace(gamma)
-
-        def leading(rows):
-            values, vectors = xp.linalg.eigh(gamma[rows])
-            return xp.concatenate((values[:, None, -d:], vectors[:, :, -d:]), 1)
-
-        # On a GPU each matrix needs far more workspace than its own size, and one
-        # call for 50,000 of them fails. This width gives blocks of 4096 in float32.
-        pairs = map_rows(leading, self.n, 4096, gamma)
-        return pairs[:, 0], pairs[:, 1:]
-
-    def second_fundamental_form(self, d: int) -> np.ndarray:
-        """
-        Second fundamental form α(e_i, e_j), the normal part of the Hessian of x.
-
-        By the Gauss equation it determines the Riemann curvature,
-        R(X, Y, Z, W) = ⟨α(Y, Z), α(X, W)⟩ - ⟨α(X, Z), α(Y, W)⟩.
-
-        Parameters
-        ----------
-        d : int
-            Dimension of the manifold.
-
-        Returns
-        -------
-        alpha : np.ndarray
-            Normal vectors α(e_i, e_j), where e_i are the columns of tangent_frame(d).
-            Shape: [n, d, d, dim]
-        """
-        eigenvalues, frame = self._leading_eigenspace(d)
-        hessian = contract("pabk,pai,pbj->pijk", self.cache.hessian_coords, frame, frame)
-        tangential = contract("pijk,pkl,pml->pijm", hessian, frame, frame)
-        # Diffusion finds Γ up to a constant. The leading eigenvalues should average
-        # to one, and the Hessian is quadratic in Γ.
-        scale = namespace(eigenvalues).quantile(eigenvalues.mean(1), 0.5)
-        return (hessian - tangential) / scale**2
-
-    def scalar_curvature(self, d: int) -> np.ndarray:
-        """
-        Scalar curvature by the Gauss equation, regularised.
-
-        S = ∑_ij R(e_i, e_j, e_j, e_i) = |∑_i α(e_i, e_i)|² - ∑_ij |α(e_i, e_j)|²
-
-        On a surface this is twice the Gaussian curvature. It takes one derivative
-        less than sectional_curvature and is more accurate on random samples, but
-        the immersion must be isometric.
-
-        Parameters
-        ----------
-        d : int
-            Dimension of the manifold.
-
-        Returns
-        -------
-        S : np.ndarray
-            Scalar curvature at each data point.
-            Shape: [n]
-        """
-        alpha = self.second_fundamental_form(d)
-        trace = contract("piia->pa", alpha)
-        return self._regularise((trace**2).sum(1) - (alpha**2).sum((1, 2, 3)))
 
     # -------------------------------------------------------------------------
     # Factory methods to create functions, vector fields, forms, and tensors

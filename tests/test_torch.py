@@ -449,12 +449,14 @@ def test_inverse_of_a_non_symmetric_operator(device):
 
 
 def test_scalar_curvature_matches_numpy(device):
+    from methods.curvature import scalar_curvature
+
     x = np.random.default_rng(3).normal(size=(40, 3))
     x /= np.linalg.norm(x, axis=1, keepdims=True)
     points = torch.tensor(x, device=device, requires_grad=True)
     options = dict(knn_kernel=12, function_basis=x)
-    curvature = DG.from_point_cloud(points, **options).scalar_curvature(2)
-    expected = DG.from_point_cloud(x, **options).scalar_curvature(2)
+    curvature = scalar_curvature(DG.from_point_cloud(points, **options), 2)
+    expected = scalar_curvature(DG.from_point_cloud(x, **options), 2)
     np.testing.assert_allclose(curvature.detach().cpu(), expected, rtol=1e-6)
     curvature.square().mean().backward()
     assert points.grad.isfinite().all() and points.grad.norm() > 0

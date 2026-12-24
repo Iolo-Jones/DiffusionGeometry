@@ -130,18 +130,32 @@ NumPy users do not need torch. [TORCH.md](TORCH.md) has a training example.
 
 ## Curvature from the immersion
 
-`scalar_curvature(d)` computes the scalar curvature of a d-dimensional manifold from
-its second fundamental form and the Gauss equation, as in
-[Manifold Diffusion Geometry](https://arxiv.org/abs/2411.04100). On a surface it is
-twice the Gaussian curvature. `tangent_frame(d)` and `second_fundamental_form(d)` give
-the tensors behind it.
+On a d-dimensional manifold, [methods/curvature.py](methods/curvature.py) computes the
+scalar curvature from the second fundamental form and the Gauss equation, as in
+[Manifold Diffusion Geometry](https://arxiv.org/abs/2411.04100):
+
+```python
+import numpy as np
+from diffusion_geometry import DiffusionGeometry
+from methods.curvature import scalar_curvature
+
+x = np.random.default_rng(0).normal(size=(1000, 3))
+sphere = x / np.linalg.norm(x, axis=1, keepdims=True)
+S = scalar_curvature(DiffusionGeometry.from_point_cloud(sphere), 2)
+print(np.median(S))  # 1.83, where the exact value is 2, twice the Gaussian curvature
+```
+
+It is separate from `DiffusionGeometry`, which does not assume that the data is a manifold
+with a dimension. The folder `methods` is not installed with the package, so run this
+from the root of the repository. `tangent_frame(dg, d)` and `second_fundamental_form(dg, d)`
+give the tensors behind it.
 
 Prefer it to `sectional_curvature` on random samples of an isometrically immersed
 manifold. With 1000 points and 100 functions, the median error of the Gaussian curvature was
 
 | | Unit sphere | Torus, −1 ≤ K ≤ 1/3 | Flat square |
 |---|---:|---:|---:|
-| `scalar_curvature(2) / 2` | 0.15 | 0.14 | 0.00 |
+| `scalar_curvature(dg, 2) / 2` | 0.15 | 0.14 | 0.00 |
 | `sectional_curvature` | 0.82 | 0.16 | 1.42 |
 
 ## Fitting a function from samples
