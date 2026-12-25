@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.linalg import get_blas_funcs
-from scipy.sparse import csr_matrix, diags
+from scipy.sparse import csr_matrix, diags, vstack
 from scipy.sparse.linalg import LinearOperator, eigsh
 
 from diffusion_geometry._array import (
@@ -202,7 +202,7 @@ def build_symmetric_kernel_matrix(diffusion_kernel, nbr_indices):
     Returns
     -------
     K : sparse matrix
-        Symmetric kernel matrix.
+        Symmetric kernel matrix, in SciPy unless it carries gradients.
         Shape: [n, n]
     row_sums : array
         Row sums of the symmetric matrix.
@@ -211,22 +211,30 @@ def build_symmetric_kernel_matrix(diffusion_kernel, nbr_indices):
 
     n, k = diffusion_kernel.shape
     P, j = diffusion_kernel.reshape(-1), nbr_indices.reshape(-1)
-    xp, on_torch = namespace(P), is_torch(P)
-    if on_torch and (P.is_cuda or P.requires_grad):
+    xp = namespace(P)
+
+    def symmetric_rows(rows):
+        """These rows of K, from the steps that leave them and those that arrive."""
+        size = rows.stop - rows.start
+        arriving = ((j >= rows.start) & (j < rows.stop)).nonzero()[:, 0]
+        i = xp.concatenate((repeat(arange(size, like=j), k), j[arriving] - rows.start))
+        columns = xp.concatenate((nbr_indices[rows].reshape(-1), arriving // k))
+        values = xp.concatenate((diffusion_kernel[rows].reshape(-1), P[arriving])) / 2
+        part = sparse_matrix(i, columns, values, (size, n)).to_sparse_csr()
+        arrays = part.values(), part.col_indices().int(), part.crow_indices()
+        return csr_matrix(tuple(map(to_numpy, arrays)), (size, n))
+
+    if is_torch(P) and P.requires_grad:
         # Each step i → j contributes P[i, j] / 2 to both (i, j) and (j, i).
         i = repeat(arange(n, like=j), k)
         K = sparse_matrix(xp.concatenate((i, j)), xp.concatenate((j, i)),
                           xp.concatenate((P, P)) / 2, (n, n))
-        return K, kernel_degrees(diffusion_kernel, nbr_indices)
-
-    # On the CPU this sum runs on one core, and SciPy adds a transpose the fastest.
-    half = csr_matrix((to_numpy(P) / 2, to_numpy(j), np.arange(0, n * k + 1, k)), (n, n))
-    K = csr_matrix(half + half.T)
-    K.sort_indices()
-    if on_torch:
-        coo = K.tocoo()
-        entries = map(xp.from_numpy, (np.stack((coo.row, coo.col)), coo.data))
-        K = xp.sparse_coo_tensor(*entries, (n, n), is_coalesced=True, check_invariants=False)
+    elif is_torch(P) and P.is_cuda:
+        # A GPU sorts the entries far faster than SciPy, but needs a lot of memory for it.
+        K = vstack(list(map_blocks(symmetric_rows, n, 16 * k, P, limit=1024**3)), "csr")
+    else:
+        half = csr_matrix((to_numpy(P) / 2, to_numpy(j), np.arange(0, n * k + 1, k)), (n, n))
+        K = csr_matrix(half + half.T)
     return K, kernel_degrees(diffusion_kernel, nbr_indices)
 
 

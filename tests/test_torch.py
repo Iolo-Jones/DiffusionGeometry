@@ -528,7 +528,7 @@ def test_eigensolver_with_more_components_than_functions(device):
     torch.testing.assert_close(dg.laplacian(0).weak, torch.zeros_like(dg.laplacian(0).weak))
 
 
-def test_symmetric_kernel_agrees_between_builders():
+def test_symmetric_kernel_agrees_between_builders(device):
     from diffusion_geometry.core.diffusion import build_symmetric_kernel_matrix
 
     rng = np.random.default_rng(0)
@@ -537,11 +537,11 @@ def test_symmetric_kernel_agrees_between_builders():
     dense = np.zeros((60, 60))
     np.add.at(dense, (np.arange(60)[:, None], nbrs), p)
     dense = (dense + dense.T) / 2
-    p, index = torch.as_tensor(p), torch.as_tensor(nbrs)
+    p, index = torch.as_tensor(p, device=device), torch.as_tensor(nbrs, device=device)
     matrices = [
-        build_symmetric_kernel_matrix(p.numpy(), nbrs)[0].toarray(),
-        build_symmetric_kernel_matrix(p, index)[0].to_dense(),
-        build_symmetric_kernel_matrix(p.clone().requires_grad_(), index)[0].detach().to_dense(),
+        build_symmetric_kernel_matrix(p.cpu().numpy(), nbrs)[0].toarray(),
+        build_symmetric_kernel_matrix(p, index)[0].toarray(),
+        build_symmetric_kernel_matrix(p.requires_grad_(), index)[0].detach().to_dense().cpu(),
     ]
     for matrix in matrices:
         np.testing.assert_allclose(matrix, dense, atol=1e-14)

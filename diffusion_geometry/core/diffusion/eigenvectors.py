@@ -5,10 +5,10 @@ import warnings
 
 import numpy as np
 import torch
-from scipy import sparse
 from scipy.sparse.csgraph import reverse_cuthill_mckee
 
-from diffusion_geometry._array import eigh, indices, to_numpy
+from diffusion_geometry._array import asarray, eigh, indices, is_torch, to_numpy
+from diffusion_geometry._blocks import map_blocks, row_blocks
 
 
 def chebyshev_filter(matrix, block, low, degree):
@@ -24,7 +24,7 @@ def chebyshev_filter(matrix, block, low, degree):
     memory for a new block in every step can take longer than the product.
     """
     centre, radius = (low - 1) / 2, (low + 1) / 2
-    previous, block = block, (matrix @ block - centre * block) / radius
+    previous, block = block, (matrix @ block).sub_(block, alpha=centre).div_(radius)
     for _ in range(degree - 1):
         previous.addmm_(matrix, block, beta=-1, alpha=2 / radius)
         previous.sub_(block, alpha=2 * centre / radius)
@@ -55,13 +55,19 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
         image = matrix @ block
         # Solve XᵀAX v = λ XᵀX v. The eigenvalues are within about 100/n of each other,
         # and float32 sums over a million points are not accurate enough to separate them.
-        gram, weak = (block.double().T @ factor.double() for factor in (block, image))
+        def products(rows):
+            x = block[rows].double()
+            return x.T @ torch.cat((x, image[rows].double()), 1)
+
+        gram, weak = sum(map_blocks(products, n, 2 * width, block)).chunk(2, 1)
         whiten = torch.linalg.inv(torch.linalg.cholesky(gram))
         values, rotation = eigh(whiten @ weak @ whiten.T)
-        rotation = (whiten.T @ rotation).to(block.dtype)
-        block, image = block @ rotation, image @ rotation
-        residuals = torch.linalg.vector_norm(image - values.to(block.dtype) * block, dim=0)
-        previous_error, error = error, residuals[-count:].max().item()
+        rotation, eigenvalues = (whiten.T @ rotation).to(block.dtype), values.to(block.dtype)
+        squares = 0
+        for rows in row_blocks(n, width, block):
+            block[rows] = block[rows] @ rotation
+            squares += (image[rows] @ rotation - eigenvalues * block[rows]).square().sum(0)
+        previous_error, error = error, squares[-count:].max().sqrt().item()
         # Rounding errors depend on the machine, so stop when a small error stalls.
         stalled = previous_error / 2 < error < eps**0.5
         if error <= 20 * eps or stalled:
@@ -74,23 +80,25 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
 
 
 def kernel_eigenvectors(kernel, degrees, count):
-    """The first eigenvectors of D⁻¹ᐟ² K D⁻¹ᐟ², from the largest eigenvalue down."""
+    """
+    The first eigenvectors of D⁻¹ᐟ² K D⁻¹ᐟ², from the largest eigenvalue down.
+    The kernel K is a SciPy matrix, or a torch tensor if it carries gradients.
+    """
     scale = degrees.rsqrt()
     # The iterative solver has no backward pass. Use a supplied trial basis
     # for large training runs.
-    if len(degrees) < 3 * count or kernel.requires_grad:
-        matrix = scale[:, None] * kernel.to_dense() * scale
+    if is_torch(kernel) or len(degrees) < 3 * count:
+        dense = kernel.to_dense() if is_torch(kernel) else asarray(kernel.toarray(), scale)
+        matrix = scale[:, None] * dense * scale
         return torch.linalg.eigh(matrix).eigenvectors[:, -count:].flip(1)
 
-    i, j = kernel.indices()
-    values = kernel.values() * scale[i] * scale[j]
-    graph = sparse.csr_matrix((to_numpy(values), (to_numpy(i), to_numpy(j))), kernel.shape)
     # Renumber the vertices so that neighbours have similar numbers. Products then
     # read nearby rows from the cache, and are about twice as fast.
-    order = reverse_cuthill_mckee(graph, symmetric_mode=True)
-    graph = graph[order][:, order]
+    order = reverse_cuthill_mckee(kernel, symmetric_mode=True)
+    graph, scale = kernel[order][:, order], to_numpy(scale)[order]
+    graph.data *= scale[graph.indices] * np.repeat(scale, np.diff(graph.indptr))
     matrix = torch.sparse_csr_tensor(
         *map(torch.from_numpy, (graph.indptr, graph.indices, graph.data)),
-        graph.shape, device=scale.device, check_invariants=False,
+        graph.shape, device=degrees.device, check_invariants=False,
     )
-    return leading_eigenvectors(matrix, count)[indices(np.argsort(order), i)]
+    return leading_eigenvectors(matrix, count)[indices(np.argsort(order), degrees)]
