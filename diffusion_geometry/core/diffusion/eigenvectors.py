@@ -38,8 +38,8 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     with spectrum in [-1, 1], largest first.
 
     This is subspace iteration with a Chebyshev filter. Each step amplifies the leading
-    modes in a block of vectors, makes the block orthonormal, and diagonalises the
-    matrix on its span. The smallest eigenvalue found there becomes the next low.
+    modes in a block of vectors, and diagonalises the matrix on the span of the block.
+    The smallest eigenvalue found there becomes the next low.
     """
     n, eps = len(matrix), torch.finfo(matrix.dtype).eps
     # Spare vectors separate the last wanted mode from the unwanted ones.
@@ -49,21 +49,25 @@ def leading_eigenvectors(matrix, count, max_iterations=100):
     block = torch.randn(n, width, generator=generator, dtype=matrix.dtype, device=matrix.device)
     low, error = 0.0, math.inf
     for _ in range(max_iterations):
-        # Amplify eigenvalue 1 by T_m(ℓ(1)) = 1/√eps, which keeps the block well conditioned.
-        degree = max(2, int(math.acosh(eps**-0.5) / math.acosh((3 - low) / (1 + low))))
-        block = torch.linalg.qr(chebyshev_filter(matrix, block, low, degree)).Q
+        # Amplify eigenvalue 1 by T_m(ℓ(1)) = 3000, which keeps the block well conditioned.
+        degree = max(2, int(math.acosh(3000) / math.acosh((3 - low) / (1 + low))))
+        block = chebyshev_filter(matrix, block, low, degree)
         image = matrix @ block
-        values, rotation = eigh(block.T @ image)
+        # Solve XᵀAX v = λ XᵀX v. The eigenvalues are within about 100/n of each other,
+        # and float32 sums over a million points are not accurate enough to separate them.
+        gram, weak = (block.double().T @ factor.double() for factor in (block, image))
+        whiten = torch.linalg.inv(torch.linalg.cholesky(gram))
+        values, rotation = eigh(whiten @ weak @ whiten.T)
+        rotation = (whiten.T @ rotation).to(block.dtype)
         block, image = block @ rotation, image @ rotation
-        residuals = torch.linalg.vector_norm(image - values * block, dim=0)
+        residuals = torch.linalg.vector_norm(image - values.to(block.dtype) * block, dim=0)
         previous_error, error = error, residuals[-count:].max().item()
-        # Rounding errors accumulate with the degree. They also grow with n, by an
-        # amount that depends on the machine, so stop when a small error stalls.
+        # Rounding errors depend on the machine, so stop when a small error stalls.
         stalled = previous_error / 2 < error < eps**0.5
-        if error <= max(20, degree) * eps or stalled:
+        if error <= 20 * eps or stalled:
             break
         # A block full of eigenvalues near 1 would need polynomials of enormous degree.
-        low = min(values[0].item(), 1 - 1e-3)
+        low = min(values[0].item(), 1 - 1e-5)
     else:
         warnings.warn("The eigenfunction basis did not fully converge.")
     return block[:, -count:].flip(1)

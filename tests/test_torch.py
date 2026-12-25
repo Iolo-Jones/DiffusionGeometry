@@ -503,6 +503,21 @@ def test_inverse_of_a_real_operator_applies_to_real_fields(device):
     torch.testing.assert_close(op(op.inverse()(f)).coeffs, f.coeffs)
 
 
+def test_eigensolver_separates_eigenvalues_close_to_one(device):
+    # The lazy walk on a cycle has eigenvalues cos²(πj/n), and 75 of them are above 0.9997.
+    from diffusion_geometry.core.diffusion.eigenvectors import leading_eigenvectors
+
+    n, count = 8000, 49
+    i = torch.arange(n)
+    steps = torch.stack((torch.cat((i, i, i)), torch.cat((i, (i + 1) % n, (i - 1) % n))))
+    weights = torch.tensor([0.5, 0.25, 0.25]).repeat_interleave(n)
+    walk = torch.sparse_coo_tensor(steps, weights, (n, n)).to_sparse_csr().to(device)
+    basis = leading_eigenvectors(walk, count).double().cpu()
+    angles = 2 * torch.pi / n * i.double()[:, None] * torch.arange(count // 2 + 1)
+    waves = torch.linalg.qr(torch.cat((angles.cos(), angles[:, 1:].sin()), 1)).Q
+    assert torch.linalg.svdvals(waves.T @ basis).min() > 0.9999
+
+
 def test_eigensolver_with_more_components_than_functions(device):
     # 30 separate pairs have 30 eigenvalues equal to 1.
     i = torch.arange(60, device=device)
