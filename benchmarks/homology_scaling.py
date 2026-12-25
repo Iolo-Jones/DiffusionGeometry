@@ -9,6 +9,8 @@ i and i + 192 share a core, this uses eight cores:
     export OMP_NUM_THREADS=8
     taskset -c 0-7,192-199 python -m benchmarks.homology_scaling torch >> times.csv
     taskset -c 0-7,192-199 python -m benchmarks.homology_scaling alpha >> times.csv
+
+With "cuda" the workers are all the visible GPUs, and otherwise they are cores.
 """
 
 import argparse
@@ -19,7 +21,8 @@ import numpy as np
 
 from benchmarks.hodge_spectrum import torus
 
-SIZES = [200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+SIZES = [m * 10**k for k in range(2, 6) for m in (2, 5, 10)]
+DEVICES = {"torch": "cpu", "cuda": "cuda"}
 
 
 def points(n, dimension):
@@ -28,17 +31,23 @@ def points(n, dimension):
     return np.hstack((torus(n), noise))
 
 
-def torch_times(x):
-    """Seconds from the points to all eigenforms in degrees up to 0, 1 and 2."""
+def torch_times(x, device="cpu"):
+    """
+    Seconds from the points to all eigenforms in degrees up to 0, 1 and 2.
+    On "cuda" these use every visible GPU.
+    """
     import torch
 
+    from benchmarks.multi_gpu import MultiGPU
     from diffusion_geometry import DiffusionGeometry
 
-    x = torch.as_tensor(x).float()
+    several = device == "cuda" and torch.cuda.device_count() > 1
+    geometry = MultiGPU if several else DiffusionGeometry
+    x = torch.as_tensor(x, device=device).float()
     start, times = perf_counter(), []
-    dg = DiffusionGeometry.from_point_cloud(x, knn_kernel=32)
+    dg = geometry.from_point_cloud(x, knn_kernel=32)
     for k in range(3):
-        dg.laplacian(k).spectrum()
+        dg.laplacian(k).spectrum()  # ends on the CPU, so the GPU has finished
         times.append((k, perf_counter() - start))
     return times
 
@@ -60,29 +69,36 @@ def alpha_times(x):
     from gudhi import AlphaComplex
 
     start = perf_counter()
-    AlphaComplex(x).create_simplex_tree().compute_persistence(homology_coeff_field=2)
+    complex = AlphaComplex(x).create_simplex_tree()
+    complex.prune_above_dimension(3)  # larger simplices only affect higher degrees
+    complex.compute_persistence(homology_coeff_field=2)
     return [(2, perf_counter() - start)]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("method", choices=["torch", "ripser", "alpha"])
+    parser.add_argument("method", choices=["torch", "cuda", "ripser", "alpha"])
     parser.add_argument("--degree", type=int, default=1, help="highest degree, for ripser")
     parser.add_argument("--dimension", type=int, default=3, help="of the space around the torus")
     parser.add_argument("--sizes", type=int, nargs="+", default=SIZES)
     args = parser.parse_args()
-    cores = os.environ["OMP_NUM_THREADS"]
+    method, workers = args.method, os.environ["OMP_NUM_THREADS"]
+    if method == "cuda":
+        import torch
+
+        # For example "A10", from "NVIDIA A10".
+        method, workers = torch.cuda.get_device_name().split()[1], torch.cuda.device_count()
 
     def run(n):
         x = points(n, args.dimension)
         if args.method == "ripser":
             return ripser_times(x, args.degree)
-        return {"torch": torch_times, "alpha": alpha_times}[args.method](x)
+        return alpha_times(x) if args.method == "alpha" else torch_times(x, DEVICES[args.method])
 
     run(200)  # the first run includes start-up costs
     for n in args.sizes:
         for degree, seconds in run(n):
-            print(f"{args.method},{cores},{args.dimension},{degree},{n},{seconds:.5f}", flush=True)
+            print(f"{method},{workers},{args.dimension},{degree},{n},{seconds:.5f}", flush=True)
 
 
 if __name__ == "__main__":

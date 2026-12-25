@@ -153,60 +153,103 @@ Laplacian, with torch in float32. Ripser finds the persistence diagrams of the V
 complex, and GUDHI those of the alpha complex, in all degrees at once. The outputs differ,
 so this compares cost and not accuracy. The points sample the same torus as above.
 
-| Time (s) | Points | ripser | alpha | DG, 1 core | DG, 8 cores | DG, 32 cores |
-|---|---:|---:|---:|---:|---:|---:|
-| up to H₀ | 500 | 0.033 | 0.038 | 0.054 | 0.032 | 0.048 |
-| up to H₀ | 10,000 | 16.5 | 1.8 | 1.2 | 0.43 | 0.41 |
-| up to H₁ | 2,000 | 18.7 | 0.23 | 0.26 | 0.12 | 0.14 |
-| up to H₂ | 1,000 | 35.6 | 0.095 | 0.16 | 0.086 | 0.12 |
-| up to H₂ | 10,000 | – | 1.8 | 1.8 | 0.64 | 0.59 |
-| up to H₂ | 100,000 | – | 36 | 30 | 9.8 | 5.3 |
+| Time (s) | Points | ripser | alpha | DG, 1 core | DG, 8 cores | DG, 32 cores | DG, A10 GPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| up to H₀ | 500 | 0.033 | 0.038 | 0.056 | 0.034 | 0.048 | 0.021 |
+| up to H₀ | 10,000 | 16.5 | 1.8 | 1.3 | 0.41 | 0.40 | 0.062 |
+| up to H₁ | 2,000 | 18.7 | 0.23 | 0.28 | 0.12 | 0.12 | 0.034 |
+| up to H₂ | 1,000 | 28.7 | 0.095 | 0.20 | 0.082 | 0.10 | 0.038 |
+| up to H₂ | 10,000 | – | 1.8 | 1.9 | 0.62 | 0.58 | 0.082 |
+| up to H₂ | 100,000 | – | 36 | 36 | 8.6 | 5.6 | 0.86 |
+| up to H₂ | 1,000,000 | – | 705 | 928 | 256 | 115 | 18.5 |
 
-- In R³ the alpha complex is far faster than ripser. It took about as long as DG on one core.
+- In R³ the alpha complex is far faster than ripser. It took about as long as DG on one core
+  up to 100,000 points, and less time beyond.
 - Ripser and GUDHI use one core whatever they are given.
-- An alpha complex grows quickly with the dimension of the space. These are seconds on one
-  core for 1,000 points up to H₂, with noise added to the torus in the extra dimensions:
+- Times are the fastest of several runs. DG on CPUs had five rounds up to 100,000 points and
+  three beyond, each going through all the core counts. Alpha complexes had one run beyond
+  100,000 points. One GPU had 20 runs, two had 10 and four had 5.
+- CPU runs used an AMD EPYC 9654 node, and GPU runs two nodes with NVIDIA A10s and eight CPU
+  threads. Other jobs shared all of these.
 
-  | Dimension | 3 | 4 | 5 | 6 |
-  |---|---:|---:|---:|---:|
-  | alpha | 0.09 | 0.88 | 7.4 | 62 |
-  | DG | 0.16 | 0.26 | 0.40 | 0.74 |
+### What happens in higher dimensions?
 
-- Times are the fastest of five rounds (three for the dimensions) on an AMD EPYC 9654 node,
-  shared with other jobs. The torch rounds went through all the core counts in turn.
+![Compute time against the dimension of the space](homology_dimension.png)
 
-### What limits the speed-up?
+An alpha complex grows quickly with the dimension of the space, because it starts from a
+Delaunay triangulation. Here we add noise to the torus in the extra dimensions. These are
+seconds for 1,000 points up to H₂:
 
-On 32 cores DG was 5.6 times faster than on one for 100,000 points, and 3 times for 10,000.
-A separate profile shows where the time goes, in milliseconds for 100,000 points:
+| Dimension | 3 | 4 | 5 | 6 | 7 | 8 | 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ripser | 28.7 | 27.9 | 30.8 | 28.2 | 28.3 | 27.5 | 27.6 |
+| alpha | 0.095 | 0.80 | 6.2 | 48 | 380 | – | – |
+| DG, 1 core | 0.20 | 0.26 | 0.40 | 0.72 | 1.3 | 2.5 | 8.0 |
+| DG, A10 GPU | 0.038 | 0.044 | 0.058 | 0.060 | 0.075 | 0.099 | 0.21 |
+
+Each new dimension multiplied the time for the alpha complex by about eight. In seven
+dimensions DG on one core was nearly 300 times faster. In five dimensions, 20,000 points took
+465 s for the alpha complex, 6.9 s for DG on one core and 0.19 s on the GPU. DG grows too,
+since a 2-form in d dimensions has d(d − 1)/2 components. Ripser only sees distances. These
+are the fastest of three runs, except that the longest for the alpha complex (seven
+dimensions, and 20,000 points in five) ran once.
+
+### What limits the speed-up on CPUs?
+
+On 32 cores DG was 8.0 times faster than on one for 1,000,000 points, 6.5 times for 100,000
+and 3.2 times for 10,000. A separate profile shows where the time goes, in seconds for
+1,000,000 points:
 
 | Stage | 1 core | 8 cores | 32 cores | Speed-up on 32 |
 |---|---:|---:|---:|---:|
-| Eigensolver: products with the kernel | 18,307 | 2,648 | 1,409 | 13 |
-| Eigensolver: orthonormalisation | 2,703 | 902 | 845 | 3.2 |
-| Pointwise carré du champ | 3,769 | 619 | 494 | 7.6 |
-| Integrals for the weak operators | 2,526 | 849 | 594 | 4.2 |
-| Bandwidths and kernel | 1,312 | 231 | 351 | 3.7 |
-| Energy of functions | 883 | 370 | 465 | 1.9 |
-| Neighbour search | 864 | 161 | 100 | 8.6 |
-| Assembling the sparse matrix | 465 | 391 | 425 | 1.1 |
-| Everything else | 413 | 173 | 180 | 2.3 |
-| Total | 31,243 | 6,343 | 4,864 | 6.4 |
+| Eigensolver: products with the kernel | 552 | 158 | 56.5 | 9.8 |
+| Eigensolver: orthonormalisation | 57.3 | 26.3 | 14.9 | 3.8 |
+| Pointwise carré du champ | 137 | 30.2 | 16.9 | 8.1 |
+| Integrals for the weak operators | 25.3 | 11.3 | 7.4 | 3.4 |
+| Bandwidths and kernel | 15.3 | 4.2 | 3.4 | 4.5 |
+| Energy of functions | 12.9 | 7.7 | 6.0 | 2.1 |
+| Neighbour search | 11.3 | 2.6 | 1.3 | 8.5 |
+| Assembling the sparse matrix | 6.5 | 5.6 | 5.4 | 1.2 |
+| Everything else | 7.9 | 7.4 | 4.2 | 1.9 |
+| Total | 826 | 253 | 116 | 7.1 |
 
-- **No single stage is to blame.** Products with the kernel scale best, and were 59% of the
-  time on one core but 29% on 32. The rest hardly gains beyond eight cores.
+- **No single stage is to blame.** Products with the kernel scale best, but still take half
+  the time on 32 cores. Every other stage gains less.
+- **Memory does not keep up.** The products read far more data than fits in the cache, and
+  copying memory was only 3.4 times faster on 32 cores than on one. This probably limits
+  them most.
 - **Some work is serial.** SciPy assembles and renumbers the sparse matrix on one core.
 - **Small tasks do not divide well.** Starting the threads for one operation took 7 µs on
-  one core and 20 µs on 32. This is why 10,000 points gain nothing beyond 16 cores.
-- **Threads can share a core.** Eight cores took 6.3 s when they shared one L3 cache, but
-  9.8 s in the figure, where they were split between two. On another split allocation the
-  threads used up to twice as much CPU time as each other. Pinning them with
+  one core and 22 µs on 32. This is why 10,000 points gain nothing beyond 16 cores.
+- **Threads can share a core.** On one allocation split between caches, the threads used up
+  to twice as much CPU time as each other. Pinning them with
   `OMP_PROC_BIND=close OMP_PLACES=cores` then made a product twice as fast. For whole runs
-  pinning cut 5.7 s to 4.6 s on 16 cores, changed little on 4 or 8, and nearly doubled the
-  time on 32. Try it on your machine before you rely on it.
+  with 100,000 points, pinning cut 5.7 s to 4.6 s on 16 cores, changed little on 4 or 8, and
+  nearly doubled the time on 32. Try it on your machine before you rely on it.
 - Give torch one thread for each physical core, and leave the second hardware thread of the
   core free. When the threads filled every CPU of the job, a run of 1 s sometimes took 30 s.
 
-Run `python -m benchmarks.homology_scaling torch` (or `ripser`, `alpha`) with ripser and
-gudhi installed, and `python -m benchmarks.plot_homology_scaling` to redraw the figure. The
-measurements are in [homology_scaling.csv](homology_scaling.csv).
+### Do several GPUs help?
+
+Only for very many points. The package uses one GPU, but [multi_gpu.py](multi_gpu.py) shows
+how to share the work. Each GPU takes some rows of the kernel in the eigensolver, and some
+blocks of points in the integrals. These are seconds up to H₂:
+
+| Points | 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 |
+|---|---:|---:|---:|---:|
+| 10,000 | 0.082 | 0.11 | 0.14 | 0.6 |
+| 100,000 | 0.86 | 0.82 | 0.81 | 1.1 |
+| 200,000 | 2.5 | 2.1 | 2.1 | 1.2 |
+| 500,000 | 6.5 | 5.2 | 4.8 | 1.4 |
+| 1,000,000 | 18.5 | 13.5 | 11.0 | 1.7 |
+
+The neighbour search and the sparse matrix still use the CPU, and the orthonormalisation
+uses the first GPU. After every product each GPU also reads some rows from the others, 2% to 4%
+of them all for 100,000 points.
+
+### Running it
+
+Run `python -m benchmarks.homology_scaling torch` (or `cuda`, `ripser`, `alpha`) with ripser
+and gudhi installed, and add `--dimension 5` for points in five dimensions. With `cuda` it
+uses every GPU in `CUDA_VISIBLE_DEVICES`. Then `python -m benchmarks.plot_homology_scaling`
+redraws the figures. The measurements are in [homology_scaling.csv](homology_scaling.csv).

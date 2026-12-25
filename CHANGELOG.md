@@ -139,7 +139,8 @@ versions, numbers of CPUs and a GPU:
 ![Time for the spectrum of the Hodge Laplacian](benchmarks/hodge_spectrum.png)
 
 A [second benchmark](benchmarks/README.md#how-does-it-scale-against-persistent-homology)
-compares torch against ripser and alpha complexes on 1 to 32 cores.
+compares torch against ripser and alpha complexes on 1 to 32 cores and on GPUs, with up to
+1,000,000 points and in up to ten dimensions.
 
 - **Threads.** NumPy shares blocks of points between as many threads as BLAS uses. Set
   `OMP_NUM_THREADS` to limit them, to at most the number of physical cores.
