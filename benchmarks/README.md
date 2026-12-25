@@ -155,22 +155,45 @@ so this compares cost and not accuracy. The points sample the same torus as abov
 
 | Time (s) | Points | ripser | alpha | DG, 1 core | DG, 8 cores | DG, 32 cores | DG, A10 GPU |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| up to H₀ | 500 | 0.033 | 0.038 | 0.056 | 0.034 | 0.048 | 0.021 |
-| up to H₀ | 10,000 | 16.5 | 1.8 | 1.3 | 0.41 | 0.40 | 0.062 |
-| up to H₁ | 2,000 | 18.7 | 0.23 | 0.28 | 0.12 | 0.12 | 0.034 |
-| up to H₂ | 1,000 | 28.7 | 0.095 | 0.20 | 0.082 | 0.10 | 0.038 |
-| up to H₂ | 10,000 | – | 1.8 | 1.9 | 0.62 | 0.58 | 0.082 |
-| up to H₂ | 100,000 | – | 36 | 36 | 8.6 | 5.6 | 0.86 |
-| up to H₂ | 1,000,000 | – | 705 | 928 | 256 | 115 | 18.5 |
+| up to H₀ | 10,000 | 16.5 | 1.8 | 1.2 | 0.25 | 0.33 | 0.060 |
+| up to H₁ | 2,000 | 18.7 | 0.23 | 0.23 | 0.071 | 0.10 | 0.039 |
+| up to H₂ | 1,000 | 29 | 0.095 | 0.16 | 0.062 | 0.094 | 0.046 |
+| up to H₂ | 10,000 | – | 1.8 | 1.7 | 0.40 | 0.50 | 0.082 |
+| up to H₂ | 100,000 | – | 36 | 30 | 5.7 | 4.3 | 0.86 |
+| up to H₂ | 1,000,000 | – | 705 | 770 | 145 | 97 | 19.1 |
+| up to H₂ | 10,000,000 | – | – | – | – | – | 336 |
 
-- In R³ the alpha complex is far faster than ripser. It took about as long as DG on one core
-  up to 100,000 points, and less time beyond.
+- In R³ the alpha complex is far faster than ripser. From 10,000 to 1,000,000 points it took
+  about as long as DG on one core.
 - Ripser and GUDHI use one core whatever they are given.
 - Times are the fastest of several runs. DG on CPUs had five rounds up to 100,000 points and
-  three beyond, each going through all the core counts. Alpha complexes had one run beyond
-  100,000 points. One GPU had 20 runs, two had 10 and four had 5.
-- CPU runs used an AMD EPYC 9654 node, and GPU runs two nodes with NVIDIA A10s and eight CPU
+  three beyond. Alpha complexes had one run beyond 100,000 points. One GPU had ten runs up to
+  1,000,000 points, and two GPUs had five. All had at least three beyond.
+- CPU runs used an AMD EPYC 9654 node, and GPU runs three nodes with NVIDIA A10s and eight CPU
   threads. Other jobs shared all of these.
+
+### What if the basis is polynomials?
+
+![Compute time with a polynomial basis](homology_polynomials.png)
+
+Above, the basis is 50 eigenfunctions of the kernel, and finding them takes most of the time.
+Here it is 50 orthonormal polynomials in the coordinates instead, so there is no eigenproblem
+to solve. The time includes computing the polynomials.
+
+| Time (s) | Points | DG, 1 core | DG, 8 cores | DG, 32 cores | DG, A10 GPU |
+|---|---:|---:|---:|---:|---:|
+| up to H₀ | 10,000 | 0.31 | 0.085 | 0.16 | 0.020 |
+| up to H₁ | 2,000 | 0.15 | 0.052 | 0.069 | 0.020 |
+| up to H₂ | 1,000 | 0.12 | 0.057 | 0.079 | 0.031 |
+| up to H₂ | 10,000 | 0.93 | 0.23 | 0.34 | 0.042 |
+| up to H₂ | 100,000 | 10.7 | 2.6 | 2.4 | 0.34 |
+| up to H₂ | 1,000,000 | 243 | 61 | 37 | 6.6 |
+| up to H₂ | 10,000,000 | – | – | – | 68 |
+
+Polynomials saved little for a few thousand points and most for many: five times on the GPU for
+10,000,000. All the times jump between 100,000 and 200,000 points. There the pointwise fields
+start to need more than 1 GiB, so DG computes them again for each operator instead of keeping
+them.
 
 ### What happens in higher dimensions?
 
@@ -182,45 +205,46 @@ seconds for 1,000 points up to H₂:
 
 | Dimension | 3 | 4 | 5 | 6 | 7 | 8 | 10 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| ripser | 28.7 | 27.9 | 30.8 | 28.2 | 28.3 | 27.5 | 27.6 |
+| ripser | 29 | 28 | 31 | 28 | 28 | 27 | 28 |
 | alpha | 0.095 | 0.80 | 6.2 | 48 | 380 | – | – |
-| DG, 1 core | 0.20 | 0.26 | 0.40 | 0.72 | 1.3 | 2.5 | 8.0 |
-| DG, A10 GPU | 0.038 | 0.044 | 0.058 | 0.060 | 0.075 | 0.099 | 0.21 |
+| DG, 1 core | 0.16 | 0.23 | 0.36 | 0.64 | 1.3 | 2.4 | 7.7 |
+| DG, A10 GPU | 0.046 | 0.055 | 0.073 | 0.069 | 0.086 | 0.11 | 0.23 |
 
 Each new dimension multiplied the time for the alpha complex by about eight. In seven
 dimensions DG on one core was nearly 300 times faster. In five dimensions, 20,000 points took
-465 s for the alpha complex, 6.9 s for DG on one core and 0.19 s on the GPU. DG grows too,
-since a 2-form in d dimensions has d(d − 1)/2 components. Ripser only sees distances. These
-are the fastest of three runs, except that the longest for the alpha complex (seven
+465 s for the alpha complex, 6.1 s for DG on one core and 0.20 s on the GPU. DG grows too,
+since a 2-form in d dimensions has d(d − 1)/2 components. Soon this is most of the work, and
+polynomials took just as long from about six dimensions. Ripser only sees distances. These are
+the fastest of at least three runs, except that the longest for the alpha complex (seven
 dimensions, and 20,000 points in five) ran once.
 
 ### What limits the speed-up on CPUs?
 
-On 32 cores DG was 8.0 times faster than on one for 1,000,000 points, 6.5 times for 100,000
-and 3.2 times for 10,000. A separate profile shows where the time goes, in seconds for
-1,000,000 points:
+On 32 cores DG was 8.0 times faster than on one for 1,000,000 points, 6.8 times for 100,000
+and 3.5 times for 10,000. With polynomials the first was 6.5. A separate profile with
+eigenfunctions shows where the time goes, in seconds for 1,000,000 points:
 
 | Stage | 1 core | 8 cores | 32 cores | Speed-up on 32 |
 |---|---:|---:|---:|---:|
-| Eigensolver: products with the kernel | 552 | 158 | 56.5 | 9.8 |
-| Eigensolver: orthonormalisation | 57.3 | 26.3 | 14.9 | 3.8 |
-| Pointwise carré du champ | 137 | 30.2 | 16.9 | 8.1 |
-| Integrals for the weak operators | 25.3 | 11.3 | 7.4 | 3.4 |
-| Bandwidths and kernel | 15.3 | 4.2 | 3.4 | 4.5 |
-| Energy of functions | 12.9 | 7.7 | 6.0 | 2.1 |
-| Neighbour search | 11.3 | 2.6 | 1.3 | 8.5 |
-| Assembling the sparse matrix | 6.5 | 5.6 | 5.4 | 1.2 |
-| Everything else | 7.9 | 7.4 | 4.2 | 1.9 |
-| Total | 826 | 253 | 116 | 7.1 |
+| Eigensolver: products with the kernel | 544 | 96 | 52 | 10.5 |
+| Eigensolver: orthonormalisation | 22.7 | 6.7 | 8.9 | 2.6 |
+| Pointwise carré du champ | 130 | 22.9 | 14.9 | 8.7 |
+| Integrals for the weak operators | 25.5 | 8.4 | 5.7 | 4.5 |
+| Bandwidths and kernel | 15.4 | 2.8 | 3.1 | 4.9 |
+| Energy of functions | 12.6 | 4.3 | 4.4 | 2.9 |
+| Neighbour search | 11.2 | 2.0 | 1.1 | 9.7 |
+| Assembling the sparse matrix | 3.6 | 3.3 | 3.3 | 1.1 |
+| Everything else | 5.6 | 3.6 | 4.1 | 1.4 |
+| Total | 770 | 150 | 97 | 7.9 |
 
 - **No single stage is to blame.** Products with the kernel scale best, but still take half
-  the time on 32 cores. Every other stage gains less.
+  the time on 32 cores. Most other stages gain less.
 - **Memory does not keep up.** The products read far more data than fits in the cache, and
-  copying memory was only 3.4 times faster on 32 cores than on one. This probably limits
+  copying memory was only 4.7 times faster on 32 cores than on one. This probably limits
   them most.
 - **Some work is serial.** SciPy assembles and renumbers the sparse matrix on one core.
 - **Small tasks do not divide well.** Starting the threads for one operation took 7 µs on
-  one core and 22 µs on 32. This is why 10,000 points gain nothing beyond 16 cores.
+  one core and 21 µs on 32. This is why 10,000 points gain nothing beyond 8 cores.
 - **Threads can share a core.** On one allocation split between caches, the threads used up
   to twice as much CPU time as each other. Pinning them with
   `OMP_PROC_BIND=close OMP_PLACES=cores` then made a product twice as fast. For whole runs
@@ -231,25 +255,54 @@ and 3.2 times for 10,000. A separate profile shows where the time goes, in secon
 
 ### Do several GPUs help?
 
-Only for very many points. The package uses one GPU, but [multi_gpu.py](multi_gpu.py) shows
-how to share the work. Each GPU takes some rows of the kernel in the eigensolver, and some
-blocks of points in the integrals. These are seconds up to H₂:
+![Compute time on several GPUs](homology_gpus.png)
 
-| Points | 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 |
-|---|---:|---:|---:|---:|
-| 10,000 | 0.082 | 0.11 | 0.14 | 0.6 |
-| 100,000 | 0.86 | 0.82 | 0.81 | 1.1 |
-| 200,000 | 2.5 | 2.1 | 2.1 | 1.2 |
-| 500,000 | 6.5 | 5.2 | 4.8 | 1.4 |
-| 1,000,000 | 18.5 | 13.5 | 11.0 | 1.7 |
+Yes, if there are millions of points. The package uses one GPU, but
+[multi_gpu.py](multi_gpu.py) shows how to share the work. Each GPU takes some rows of the
+kernel in the eigensolver, and some blocks of points in the integrals. These are seconds up
+to H₂:
 
-The neighbour search and the sparse matrix still use the CPU, and the orthonormalisation
-uses the first GPU. After every product each GPU also reads some rows from the others, 2% to 4%
-of them all for 100,000 points.
+| Points | Eigenfunctions, 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 | Polynomials, 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 0.082 | 0.099 | – | – | 0.042 | 0.045 | – | – |
+| 100,000 | 0.86 | 0.73 | – | – | 0.34 | 0.36 | – | – |
+| 1,000,000 | 19.1 | 13.1 | – | – | 6.6 | 5.3 | – | – |
+| 2,000,000 | 44 | 29 | 27 | 1.6 | 13.3 | 10.2 | 10.2 | 1.3 |
+| 5,000,000 | 139 | 88 | 66 | 2.1 | 34 | 26 | 24 | 1.4 |
+| 10,000,000 | 336 | 203 | 142 | 2.4 | 68 | 52 | 50 | 1.4 |
+
+- **The time follows a power law from about 1,000,000 points.** With polynomials it grows
+  like n. With eigenfunctions it grew like n^1.25 on one GPU, from there to 10,000,000. The
+  products with the kernel grew like n^1.4, and should approach n^1.5 because the solver needs
+  about √n of them. The rest grows like n.
+- **The products share out almost perfectly.** On one GPU they took about 60% of the time for
+  1,000,000 points and 80% for 10,000,000, or 268 s. Halving and quartering these alone
+  would give 202 s and 135 s, and we measured 203 s and 142 s. So the speed-up should keep
+  growing with n.
+- **Polynomials gain little.** The neighbour search uses the CPU, and takes a third of their
+  time on one GPU and nearly half on four.
+- **Small problems lose.** The GPUs must wait for each other after each product. Each
+  GPU then reads some rows from the others, 2% to 4% of them all for 100,000 points.
+- Four GPUs start at 2,000,000 points here, because other work on the node disturbed the
+  smaller runs.
+
+### Is float32 accurate enough?
+
+It was for 1,000,000 points, where the eigenfunctions spanned the same space as in float64 to
+within a cosine of 0.99999. For 10,000,000 the first 49 still agreed, to 0.999, but the 50th was
+a different function (0.35). The symmetry of the torus puts the eigenvalues in pairs, which here
+differ by less than 0.2%, and a basis of 50 seems to split the last pair.
+
+We compared the eight lowest eigenvalues from the two bases, with the operators in float32. They
+moved by at most 1% on functions and 1-forms, but by up to 20% on 2-forms, which therefore
+depend on where the basis stops. Before you interpret these for so many points, repeat the
+calculation with a few more or fewer functions.
 
 ### Running it
 
 Run `python -m benchmarks.homology_scaling torch` (or `cuda`, `ripser`, `alpha`) with ripser
-and gudhi installed, and add `--dimension 5` for points in five dimensions. With `cuda` it
-uses every GPU in `CUDA_VISIBLE_DEVICES`. Then `python -m benchmarks.plot_homology_scaling`
+and gudhi installed. Add `--polynomials` to change the basis, `--dimension 5` for points in five
+dimensions, and `--sizes` to choose the numbers of points. The default sizes go up to
+10,000,000, which needed 20 GB on an A10. With `cuda` it uses every GPU in
+`CUDA_VISIBLE_DEVICES`. Then `python -m benchmarks.plot_homology_scaling`
 redraws the figures. The measurements are in [homology_scaling.csv](homology_scaling.csv).

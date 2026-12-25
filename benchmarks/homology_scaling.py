@@ -10,18 +10,20 @@ i and i + 192 share a core, this uses eight cores:
     taskset -c 0-7,192-199 python -m benchmarks.homology_scaling torch >> times.csv
     taskset -c 0-7,192-199 python -m benchmarks.homology_scaling alpha >> times.csv
 
-With "cuda" the workers are all the visible GPUs, and otherwise they are cores.
+With "cuda" the workers are all the visible GPUs, and otherwise they are cores. Torch uses
+the eigenfunctions of the kernel as its basis, or polynomials with `--polynomials`.
 """
 
 import argparse
+import gc
 import os
 from time import perf_counter
 
 import numpy as np
 
-from benchmarks.hodge_spectrum import torus
+from benchmarks.hodge_spectrum import polynomials, torus
 
-SIZES = [m * 10**k for k in range(2, 6) for m in (2, 5, 10)]
+SIZES = [m * 10**k for k in range(2, 7) for m in (2, 5, 10)]
 DEVICES = {"torch": "cpu", "cuda": "cuda"}
 
 
@@ -31,7 +33,7 @@ def points(n, dimension):
     return np.hstack((torus(n), noise))
 
 
-def torch_times(x, device="cpu"):
+def torch_times(x, device="cpu", polynomial=False):
     """
     Seconds from the points to all eigenforms in degrees up to 0, 1 and 2.
     On "cuda" these use every visible GPU.
@@ -45,7 +47,8 @@ def torch_times(x, device="cpu"):
     geometry = MultiGPU if several else DiffusionGeometry
     x = torch.as_tensor(x, device=device).float()
     start, times = perf_counter(), []
-    dg = geometry.from_point_cloud(x, knn_kernel=32)
+    basis = polynomials(x) if polynomial else None
+    dg = geometry.from_point_cloud(x, knn_kernel=32, function_basis=basis)
     for k in range(3):
         dg.laplacian(k).spectrum()  # ends on the CPU, so the GPU has finished
         times.append((k, perf_counter() - start))
@@ -80,6 +83,7 @@ def main():
     parser.add_argument("method", choices=["torch", "cuda", "ripser", "alpha"])
     parser.add_argument("--degree", type=int, default=1, help="highest degree, for ripser")
     parser.add_argument("--dimension", type=int, default=3, help="of the space around the torus")
+    parser.add_argument("--polynomials", action="store_true", help="as the basis, for torch")
     parser.add_argument("--sizes", type=int, nargs="+", default=SIZES)
     args = parser.parse_args()
     method, workers = args.method, os.environ["OMP_NUM_THREADS"]
@@ -89,11 +93,17 @@ def main():
         # For example "A10", from "NVIDIA A10".
         method, workers = torch.cuda.get_device_name().split()[1], torch.cuda.device_count()
 
+    if args.polynomials:
+        method += " polynomials"
+
     def run(n):
+        gc.collect()  # a geometry refers to itself, so the last one is still in memory
         x = points(n, args.dimension)
         if args.method == "ripser":
             return ripser_times(x, args.degree)
-        return alpha_times(x) if args.method == "alpha" else torch_times(x, DEVICES[args.method])
+        if args.method == "alpha":
+            return alpha_times(x)
+        return torch_times(x, DEVICES[args.method], args.polynomials)
 
     run(200)  # the first run includes start-up costs
     for n in args.sizes:

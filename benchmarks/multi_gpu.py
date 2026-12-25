@@ -64,8 +64,13 @@ def shared_filter(parts, block, low, degree):
     for _ in range(degree - 1):
         step(old, new, 2 / radius, -1)
         old, new = new, old
-    results = [x[within(owns, reads)] for (_, owns, reads), x in zip(parts, new)]
-    return torch.cat([result.to(block.device) for result in results])
+    for (_, owns, reads), x in zip(parts, new):
+        block[owns].copy_(x[within(owns, reads)])
+    # When memory is short, torch gives back what we free here, so finish the copies first.
+    for matrix, _, _ in parts:
+        if matrix.is_cuda:
+            torch.cuda.synchronize(matrix.device)
+    return block
 
 
 class MultiGPU(DiffusionGeometry):

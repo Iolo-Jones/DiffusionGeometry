@@ -28,13 +28,16 @@ def torus(n, seed=0):
 
 def polynomials(x):
     """
-    50 orthonormal polynomials of degree at most 5.
+    50 orthonormal polynomials in the coordinates, of degree at most 5.
 
     The torus solves a quartic equation, which expresses z⁴ in the other
     monomials. We leave out its multiples to keep the basis independent.
     """
     exponents = [
-        c for k in range(6) for c in combinations_with_replacement(range(3), k) if c.count(2) < 4
+        c
+        for k in range(6)
+        for c in combinations_with_replacement(range(x.shape[1]), k)
+        if c.count(2) < 4
     ][:50]
     xp = namespace(x)
     monomials = [x[:, list(c)].prod(1) if c else xp.ones_like(x[:, 0]) for c in exponents]
