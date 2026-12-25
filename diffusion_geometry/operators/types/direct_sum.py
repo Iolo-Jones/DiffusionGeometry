@@ -1,9 +1,8 @@
 from typing import TYPE_CHECKING, Sequence
 
-import numpy as np
+from diffusion_geometry._array import namespace
 
 from .linear import LinearOperator
-
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -75,7 +74,8 @@ def block(block_rows: Sequence[Sequence[LinearOperator]]) -> LinearOperator:
     # 4. Assemble weak matrix
     # Concatenate weak matrices to form the global weak matrix.
     weak_blocks = [[op.weak for op in row] for row in block_rows]
-    full_weak = np.block(weak_blocks)
+    xp = namespace(weak_blocks[0][0])
+    full_weak = xp.concatenate([xp.concatenate(row, axis=1) for row in weak_blocks], axis=0)
 
     return LinearOperator(
         domain=full_domain, codomain=full_codomain, weak_matrix=full_weak

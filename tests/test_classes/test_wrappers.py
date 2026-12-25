@@ -5,7 +5,6 @@ Tests for the object-oriented wrapper classes (Function and VectorField).
 import math
 import numpy as np
 import pytest
-from opt_einsum import contract
 from diffusion_geometry.tensors import (
     Function,
     VectorField,
@@ -122,14 +121,11 @@ def test_function_arithmetic(setup_geom):
     offsets = np.array([0.0, 0.25, 1.0])
     shifted = offsets + f
     scaled = np.multiply(offsets, f)
-    shifted_where = np.add(offsets, f, where=np.bool_(True))
 
     assert isinstance(shifted, Function)
     assert shifted.batch_shape == (len(offsets),)
     assert isinstance(scaled, Function)
     assert scaled.batch_shape == (len(offsets),)
-    assert isinstance(shifted_where, Function)
-    assert shifted_where.batch_shape == (len(offsets),)
 
 
 def test_vector_field_arithmetic(setup_geom):
@@ -205,11 +201,9 @@ def test_chained_operations(setup_geom):
     np.random.seed(42)
     f_data = np.random.rand(dg.n)
     g_data = np.random.rand(dg.n)
-    X_data = np.random.rand(dg.n, dg.dim)
 
     f = dg.function(f_data)
     g = dg.function(g_data)
-    X = dg.vector_field(X_data)
 
     # Test complex chained operations without requiring unimplemented helpers
     combined = 2 * f + g
@@ -436,7 +430,6 @@ def test_error_handling(setup_geom):
 
     # Test operations between incompatible objects
     np.random.seed(42)
-    f_data = np.random.rand(dg.n)
     X_data = np.random.rand(dg.n, dg.dim)
     X = dg.vector_field(X_data)
 

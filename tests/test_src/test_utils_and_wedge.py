@@ -1,3 +1,5 @@
+from itertools import combinations
+
 import numpy as np
 import pytest
 
@@ -5,7 +7,7 @@ from diffusion_geometry.utils.basis_utils import (
     get_wedge_basis_indices,
     kp1_children_and_signs,
 )
-from diffusion_geometry.core import gamma_compound
+from diffusion_geometry.core import compound_matrix
 
 
 def test_get_wedge_basis_indices_content():
@@ -18,37 +20,24 @@ def test_get_wedge_basis_indices_content():
     assert np.array_equal(idx, expected)
 
 
-def testkp1_children_and_signs_semantics():
-    d, k = 4, 2
+# Indices above 255 no longer fit in one byte.
+@pytest.mark.parametrize("d, k", [(4, 2), (5, 1), (5, 4), (260, 1), (260, 2)])
+def test_children_omit_one_index(d, k):
     idx_k, idx_kp1, children, signs = kp1_children_and_signs(d, k)
     assert np.array_equal(signs, (-1) ** np.arange(k + 1))
-    mapping = {tuple(t): i for i, t in enumerate(map(tuple, idx_k))}
-    for Jp_idx, Jp in enumerate(idx_kp1):
-        for r in range(k + 1):
-            child = tuple([Jp[c] for c in range(k + 1) if c != r])
-            assert children[Jp_idx, r] == mapping[child]
+    for r in range(k + 1):
+        np.testing.assert_array_equal(idx_k[children[:, r]], np.delete(idx_kp1, r, axis=1))
 
-def test_gamma_compound_cases():
-    rng = np.random.default_rng(7)
-    n, d = 3, 3
-    A = rng.normal(size=(n, d, d))
-    gamma = np.einsum("pij,pkj->pik", A, A) + 0.5 * np.eye(d)
-    sub0, det0 = gamma_compound(gamma, 0)
-    assert sub0.shape == (n, 1, 1, 0, 0)
-    assert np.allclose(det0, np.ones((n, 1, 1)))
-    sub1, det1 = gamma_compound(gamma, 1)
-    assert sub1.shape == (n, d, d, 1, 1)
-    assert np.allclose(det1, gamma)
-    subd, detd = gamma_compound(gamma, d)
-    assert subd.shape == (n, 1, 1, d, d)
-    assert np.allclose(detd[:, 0, 0], np.linalg.det(gamma))
-    if d >= 3:
-        sub2, det2 = gamma_compound(gamma, 2)
-        from itertools import combinations as cmb
 
-        idx = list(cmb(range(d), 2))
-        for p in range(n):
-            for a, Ja in enumerate(idx):
-                for b, Jb in enumerate(idx):
-                    minor = gamma[p][np.ix_(Ja, Jb)]
-                    assert np.isclose(det2[p, a, b], np.linalg.det(minor))
+@pytest.mark.parametrize(
+    "d, e, k", [(3, 3, 0), (3, 3, 1), (3, 3, 2), (3, 3, 3), (5, 4, 3), (6, 6, 4)]
+)
+def test_compound_matrix_contains_every_minor(d, e, k):
+    gamma = np.random.default_rng(7).normal(size=(3, d, e))
+    compound = compound_matrix(gamma, k)
+    rows, cols = list(combinations(range(d), k)), list(combinations(range(e), k))
+    assert compound.shape == (3, len(rows), len(cols))
+    for a, J in enumerate(rows):
+        for b, K in enumerate(cols):
+            minors = np.linalg.det(gamma[:, J][:, :, K])
+            np.testing.assert_allclose(compound[:, a, b], minors, atol=1e-12)

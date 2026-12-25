@@ -23,7 +23,6 @@ def test_derivative_weak_k(setup_geom, k):
         I_sel = flat_idx_n1d(i_sel, d)
         assert np.allclose(d_weak_computed[I_sel], d_weak_manual[I_sel], atol=1e-6)
     else:
-        _, compound_matrices = dg.cache.gamma_coords_compound(k)
         gamma_mixed = dg.cache.gamma_mixed[:, :, :n1]
         u_n_rows = u[:, :n1]
         Ck, Ck1 = int(comb(d, k)), int(comb(d, k + 1))

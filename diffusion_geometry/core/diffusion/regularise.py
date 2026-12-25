@@ -1,5 +1,8 @@
 import numpy as np
 
+from diffusion_geometry._array import matmul, namespace
+from diffusion_geometry._blocks import map_rows
+
 
 def regularise_diffusion(
     x: np.ndarray, kernel: np.ndarray, nbr_indices: np.ndarray
@@ -26,40 +29,30 @@ def regularise_diffusion(
         Shape: [n, ...]
     """
     x_flat = x.reshape(kernel.shape[0], -1)
-    nbrs_x = x_flat[nbr_indices]
-    # x_reg(p) = sum_k K(p, k) * x(nbr_k)
-    x_reg_flat = (kernel[:, :, None] * nbrs_x).sum(axis=1)
-    return x_reg_flat.reshape(x.shape)
+    width = kernel.shape[1] * x_flat.shape[1]
+
+    def average(rows):
+        # x_reg(p) = sum_k K(p, k) * x(nbr_k)
+        return matmul(kernel[rows, None, :], x_flat[nbr_indices[rows]])[:, 0]
+
+    return map_rows(average, len(x_flat), width, x_flat).reshape(x.shape)
 
 
-def regularise_bandlimit(
-    x: np.ndarray, u: np.ndarray, measure: np.ndarray
-) -> np.ndarray:
+def bandlimit_projection(u: np.ndarray, measure: np.ndarray):
     """
-    Regularise x by projecting onto the first n_coefficients coefficient functions.
+    Return the map x ↦ x_reg that projects x onto the span of the columns
+    of u, orthogonally in L²(μ). Precomputes everything that does not depend on x.
 
-    Parameters
-    ----------
-    x : array
-        Input signal.
-        Shape: [n, ...]
-    u : array
-        Coefficient functions φ_i.
-        Shape: [n, n0]
-    measure : array
-        Measure μ.
-        Shape: [n]
-
-    Returns
-    -------
-    x_reg : array
-        Bandlimited signal.
-        Shape: [n, ...]
+    With W = diag(μ), the projection is u (u* W u)⁺ u* W = u pinv(√W u) √W.
+    The pseudo-inverse handles bases that are not orthonormal for μ, or are
+    linearly dependent.
     """
-    x_flat = x.reshape(u.shape[0], -1)
-    # coeffs = ⟨u, x⟩_measure = u.T @ (measure * x)
-    coeffs = u.conj().T @ (measure[:, None] * x_flat)
-    # x_reg = u @ coeffs
-    x_reg_flat = u @ coeffs
+    xp = namespace(u)
+    root = xp.sqrt(measure)[:, None]
+    dual = xp.linalg.pinv(root * u) * root.T  # [n0, n]
 
-    return x_reg_flat.reshape(x.shape)
+    def project(x):
+        x_flat = x.reshape(u.shape[0], -1)
+        return matmul(u, matmul(dual, x_flat)).reshape(x.shape)
+
+    return project

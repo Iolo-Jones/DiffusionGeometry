@@ -7,111 +7,74 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
-from diffusion_geometry.utils.batch_utils import (
-    _flatten_batch_dims,
-    _restore_batch_dims,
-)
 
+from diffusion_geometry._array import asarray, eye, matmul, namespace
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
 
 
 def _from_pointwise_basis(
-    data: np.ndarray, space: "BaseTensorSpace", basis_count: int | None = None
+    data: np.ndarray, space: "BaseTensorSpace", alpha: float | None = None
 ) -> np.ndarray:
     """
-    Change coefficients from pointwise basis to function basis.
+    Fit each component of a field by a linear combination ∑ᵢ cᵢ φᵢ.
 
-    Expects data with trailing shape (dg.n, component_dim).
-    Returns coeffs with last dim (basis_count * component_dim).
+    Least squares with the weights μ gives the normal equations Gc = b, where
+    Gᵢⱼ = ⟨φᵢ, φⱼ⟩ and bᵢ = ⟨φᵢ, f⟩. We solve them with the pseudo-inverse of G,
+    or solve (G + αI)c = b if a penalty α is given.
 
     Parameters
     ----------
-    data : ndarray
-        Pointwise data with shape (..., n, components).
+    data : ndarray, shape (..., n, components)
+        One value per sample point and component, with optional batch axes.
     space : BaseTensorSpace
-        The target tensor space.
-    basis_count : int, optional
-        Number of basis functions to use. Defaults to dg.n_coefficients.
-        Use dg.n_function_basis for Functions.
+        Provides the sample weights μ and the m basis functions φᵢ.
+    alpha : float, optional
+        Positive coefficient penalty.
 
     Returns
     -------
-    ndarray
-        Coefficients in the function basis.
+    ndarray, shape (..., m * components)
+        The coefficients of all components for φ₁, then for φ₂, and so on.
     """
-    components = space.component_dim
-    if basis_count is None:
-        basis_count = space.dim // components
-
-    data = np.asarray(data)
-    if data.ndim < 2 or data.shape[-2:] != (space.dg.n, components):
+    dg, components = space.dg, space.component_dim
+    data = asarray(data, dg.function_basis)
+    if data.shape[-2:] != (dg.n, components):
         raise ValueError(
-            f"Data must have trailing shape ({space.dg.n}, {components}), got {data.shape}"
+            f"Data must have trailing shape ({dg.n}, {components}), got {tuple(data.shape)}"
         )
 
-    batch_shape = data.shape[:-2]
-    data_flat = data.reshape((-1, space.dg.n, components))  # (batch, n, components)
-    coeffs_flat_weak = contract(
-        "p,pi,bpI->biI",
-        space.dg.measure,
-        space.dg.function_basis[:, :basis_count],
-        data_flat,
-    )  # (batch, basis_count, components)
-
-    # Solve the weak formulation to get coefficients. If the function basis
-    # is orthonormal, we can skip the Gram matrix inversion step.
-    if space.dg.function_space._is_orthonormal:
-        coeffs_flat = coeffs_flat_weak
+    # Restrict G to the first m functions before solving. Fitting just a constant
+    # gives the weighted mean, whereas fitting a line and keeping its intercept
+    # generally gives a different answer.
+    m, functions = space.dim // components, dg.function_space
+    inner_products = matmul(dg.function_basis[:, :m].T, dg.measure[:, None] * data)
+    if alpha is None:
+        inverse = functions.gram_inv if m == functions.dim else functions.coefficient_gram_inv
     else:
-        # Note: we use the full Gram inverse because eigenfunctions for Functions
-        # may overlap in terms of dependencies even if n_coefficients is smaller
-        # than n_function_basis. Slicing is valid as n_coefficients is leading.
-        coeffs_flat = contract(
-            "si,biI->bsI",
-            space.dg.function_space.gram_inv[:basis_count, :basis_count],
-            coeffs_flat_weak,
-        )
-    coeffs = coeffs_flat.reshape(batch_shape + (basis_count * components,))
-    return coeffs
+        gram = functions.gram[:m, :m]
+        inverse = namespace(gram).linalg.inv(gram + alpha * eye(m, gram))
+    return matmul(inverse, inner_products).reshape(data.shape[:-2] + (space.dim,))
 
 
-def _to_pointwise_basis(
-    coeffs: np.ndarray, space: "BaseTensorSpace", basis_count: int | None = None
-) -> np.ndarray:
+def _to_pointwise_basis(coeffs: np.ndarray, space: "BaseTensorSpace") -> np.ndarray:
     """
-    Change coefficients from function basis to pointwise basis.
-
-    Expects coeffs with trailing shape (basis_count * component_dim).
-    Returns data with last dim (dg.n * component_dim).
+    Evaluate the components ∑ᵢ cᵢ φᵢ of a field at the sample points.
 
     Parameters
     ----------
-    coeffs : ndarray
-        Coefficients with shape (..., basis_count * components).
+    coeffs : ndarray, shape (..., m * components)
+        Coefficients of all components for φ₁, then for φ₂, and so on.
     space : BaseTensorSpace
-        The tensor space.
-    basis_count : int, optional
-        Number of basis functions used. Defaults to dg.n_coefficients.
+        Provides the m basis functions φᵢ.
 
     Returns
     -------
-    ndarray
-        Pointwise data.
+    ndarray, shape (..., n, components)
     """
-    if basis_count is None:
-        basis_count = space.dg.n_coefficients
-    component_dim = space.component_dim
-
-    coeffs_flat, batch_shape = _flatten_batch_dims(coeffs)
-    coeffs_flat_expanded = coeffs_flat.reshape(-1, basis_count, component_dim)
-
-    # Contract: u is (n, basis_count), coeffs is (B, basis_count, c) -> (B, n, c)
-    data_flat_expanded = contract(
-        "ps,bsc->bpc", space.dg.function_basis[:, :basis_count], coeffs_flat_expanded
-    )
-
-    data_flat = data_flat_expanded.reshape(-1, space.dg.n * component_dim)
-    return _restore_batch_dims(data_flat, batch_shape)
+    m, components = space.dim // space.component_dim, space.component_dim
+    # One matrix product evaluates the whole batch, with the functions on the last axis.
+    coeffs = coeffs.reshape(coeffs.shape[:-1] + (m, components)).swapaxes(-1, -2)
+    values = matmul(coeffs.reshape(-1, m), space.dg.function_basis[:, :m].T)
+    return values.reshape(coeffs.shape[:-1] + (space.dg.n,)).swapaxes(-1, -2)

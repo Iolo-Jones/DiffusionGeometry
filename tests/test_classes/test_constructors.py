@@ -39,13 +39,8 @@ def test_markov_chain_fixed_bandwidth_uses_requested_gaussian_scale(monkeypatch)
 
     monkeypatch.setattr(
         diffusion_process,
-        "compute_local_bandwidths",
+        "tuned_bandwidths",
         lambda *_args, **_kwargs: pytest.fail("automatic bandwidth estimation ran"),
-    )
-    monkeypatch.setattr(
-        diffusion_process,
-        "tune_kernel",
-        lambda *_args, **_kwargs: pytest.fail("automatic bandwidth tuning ran"),
     )
 
     kernel, bandwidths = markov_chain(
@@ -140,7 +135,7 @@ def test_from_point_cloud_regularisation_modes_construct(regularisation_method):
     _assert_valid_geometry(dg, data.shape)
 
     probe = np.arange(data.size, dtype=float).reshape(data.shape)
-    regularised = dg._regularise(probe)
+    regularised = dg.triple.regularise(probe)
     assert regularised.shape == probe.shape
     if regularisation_method == "none":
         assert np.allclose(regularised, probe)
@@ -211,7 +206,7 @@ def test_from_graph_kernel_respects_n_coefficients():
     assert dg.n_coefficients == 3
 
 
-def test_from_graph_kernel_default_measure_uses_degree_weights():
+def test_from_graph_kernel_kernel_measure_uses_degree_weights():
     n = 4
     edge_index = np.array(
         [
@@ -226,6 +221,7 @@ def test_from_graph_kernel_default_measure_uses_degree_weights():
         edge_index=edge_index,
         kernel=kernel,
         immersion_coords=immersion_coords,
+        measure="kernel",
     )
 
     expected = np.bincount(edge_index[0], weights=kernel, minlength=n)
@@ -419,3 +415,25 @@ def test_from_point_cloud_small_dataset_with_default_n_function_basis():
     assert dg.n == 20
     assert dg.n_function_basis == 20
     assert dg.function_basis.shape == (20, 20)
+
+
+@pytest.mark.parametrize("option", ["n0", "rcnod", "knn_backend"])
+def test_unknown_options_raise(option):
+    x = np.random.default_rng(0).standard_normal((40, 2))
+    with pytest.raises(TypeError, match=option):
+        DiffusionGeometry.from_point_cloud(x, **{option: 5})
+
+
+def test_coincident_neighbours_need_another_bandwidth():
+    x = np.random.default_rng(0).standard_normal((60, 2))
+    x[:9] = x[0]
+    with pytest.raises(ValueError, match="knn_bandwidth"):
+        DiffusionGeometry.from_point_cloud(x)
+    DiffusionGeometry.from_point_cloud(x, knn_bandwidth=16)
+    DiffusionGeometry.from_point_cloud(x, fixed_bandwidth=0.5)
+
+
+def test_function_basis_must_be_real():
+    basis = np.exp(1j * np.arange(4))[:, None]
+    with pytest.raises(ValueError, match="real and imaginary"):
+        DiffusionGeometry.from_edges([[0, 1, 2, 3], [1, 0, 3, 2]], function_basis=basis)

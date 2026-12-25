@@ -4,10 +4,9 @@ Tests for the products module, particularly hodge_star function.
 
 from diffusion_geometry.core import DiffusionGeometry
 from diffusion_geometry.tensors import Form, Function
-from diffusion_geometry.tensors.forms.form import _wedge_product, wedge_operator
+from diffusion_geometry.tensors.form import _wedge_product, wedge_operator
 import numpy as np
 from scipy.special import comb
-from tests.conftest import setup_geom
 
 
 def test_wedge_operator():
@@ -15,7 +14,6 @@ def test_wedge_operator():
     Verify that the linearised wedge operator produces the same result
     as directly computing the wedge product of two forms.
     """
-    from diffusion_geometry.operators import LinearOperator
 
     # Problem setup
     d = 6  # ambient dimension
@@ -162,13 +160,3 @@ def test_operator_overloading():
     _ = form2 ^ form1
     _ = function ^ form1
     _ = form1 ^ function
-
-
-if __name__ == "__main__":
-    test_hodge_star_degree_zero_forms()
-    test_hodge_star_higher_degree_forms()
-    test_hodge_star_all_degrees()
-    test_wedge_operator()
-    test_wedge_pure_forms()
-    test_operator_overloading()
-    print("All tests passed!")

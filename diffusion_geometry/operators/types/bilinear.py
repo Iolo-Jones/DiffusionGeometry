@@ -1,11 +1,12 @@
 from functools import cached_property
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
-from .linear import LinearOperator
-from opt_einsum import contract
+
+from diffusion_geometry._array import contract
 from diffusion_geometry.utils.batch_utils import compatible_batches
 
+from .linear import LinearOperator
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -27,26 +28,19 @@ class BilinearOperator:
         weak_tensor: np.ndarray | None = None,
         strong_tensor: np.ndarray | None = None,
     ):
-        self._domain_a = domain_a
-        self._domain_b = domain_b
-        self._codomain = codomain
+        self.domain_a = domain_a
+        self.domain_b = domain_b
+        self.codomain = codomain
         self._weak = weak_tensor
         self._strong = strong_tensor
 
         if weak_tensor is None and strong_tensor is None:
             raise ValueError("Provide at least one of weak_tensor or strong_tensor")
 
-        # Expected component shape: (codim, dim_a, dim_b)
-        self._component_shape = (
-            codomain.dim,
-            domain_a.dim,
-            domain_b.dim,
-        )
-
     def __repr__(self) -> str:
         return (
             f"BilinearOperator(domain_a={self.domain_a!r}, domain_b={self.domain_b!r}, "
-            f"codomain={self.codomain!r}, component_shape={self.component_shape})"
+            f"codomain={self.codomain!r}, shape={self.shape})"
         )
 
     # -------------------------------------------------------------------------
@@ -54,29 +48,9 @@ class BilinearOperator:
     # -------------------------------------------------------------------------
 
     @property
-    def domain_a(self) -> "BaseTensorSpace":
-        """The first input space V."""
-        return self._domain_a
-
-    @property
-    def domain_b(self) -> "BaseTensorSpace":
-        """The second input space U."""
-        return self._domain_b
-
-    @property
-    def codomain(self) -> "BaseTensorSpace":
-        """The output space W."""
-        return self._codomain
-
-    @property
-    def component_shape(self) -> tuple[int, int, int]:
+    def shape(self) -> tuple[int, int, int]:
         """Shape of the operator components (codim, dim_a, dim_b)."""
-        return self._component_shape
-
-    @property
-    def shape(self) -> tuple[int, ...]:
-        """Shape of the strong tensor."""
-        return self.strong.shape
+        return self.codomain.dim, self.domain_a.dim, self.domain_b.dim
 
     @cached_property
     def weak(self) -> np.ndarray:
@@ -184,23 +158,13 @@ class BilinearOperator:
             The transposed operator with swapped input domains.
         """
 
-        if self._weak is not None:
-            weak = np.swapaxes(self._weak, -1, -2)
-            return BilinearOperator(
-                domain_a=self.domain_b,
-                domain_b=self.domain_a,
-                codomain=self.codomain,
-                weak_tensor=weak,
-            )
-
-        if self._strong is not None:
-            strong = np.swapaxes(self._strong, -1, -2)
-            return BilinearOperator(
-                domain_a=self.domain_b,
-                domain_b=self.domain_a,
-                codomain=self.codomain,
-                strong_tensor=strong,
-            )
+        weak, strong = (
+            None if tensor is None else tensor.swapaxes(-1, -2)
+            for tensor in (self._weak, self._strong)
+        )
+        return BilinearOperator(
+            self.domain_b, self.domain_a, self.codomain, weak_tensor=weak, strong_tensor=strong
+        )
 
     @property
     def T(self) -> "BilinearOperator":

@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-from scipy.special import comb
 
 from diffusion_geometry.core import DiffusionGeometry
 

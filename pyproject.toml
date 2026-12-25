@@ -4,18 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "diffusion_geometry"
-version = "0.1.0"
+version = "0.2.0"
 description = "Computing Diffusion Geometry"
 readme = "README.md"
 authors = [{ name = "Iolo Jones" }, { name = "David Lanners" }]
-requires-python = ">=3.8"
-dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn"]
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "opt_einsum", "scikit-learn", "threadpoolctl"]
 
 [project.optional-dependencies]
-test = ["pytest"]
+torch = ["torch>=2.2"]
+keops = ["torch>=2.2", "pykeops>=2.3"]
+plot = ["plotly"]
+test = ["pytest", "plotly"]
 
 [tool.setuptools.packages.find]
-include = ["*"]
+include = ["diffusion_geometry*"]
 
 [tool.pytest.ini_options]
 cache_dir = ".pytest_cache"

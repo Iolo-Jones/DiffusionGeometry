@@ -1,7 +1,8 @@
 import numpy as np
 
 from diffusion_geometry.operators import hessian_coords, hessian_functions
-from tests.helpers import sample_indices, flat_idx_n1d
+from diffusion_geometry.utils.basis_utils import get_symmetric_basis_indices
+from tests.helpers import sample_indices
 
 
 def test_levi_civita_02_weak(setup_geom):
@@ -86,7 +87,8 @@ def test_hessian_coords_matches_hessian_functions(setup_geom):
     computed = hessian_coords(coords, gamma_coords, cdc)
     expected = hessian_functions(coords, coords, gamma_coords, gamma_coords, cdc)
 
-    assert np.allclose(computed, expected)
+    j, k = get_symmetric_basis_indices(dg.dim).T
+    assert np.allclose(computed[:, j, k], expected)
     # H(x_k)(∇x_i, ∇x_j) is symmetric in (i, j), also after regularisation.
     assert np.allclose(computed, computed.transpose(0, 2, 1, 3))
     cached = dg.cache.hessian_coords

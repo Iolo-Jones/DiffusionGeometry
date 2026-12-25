@@ -98,3 +98,18 @@ def test_cdc_equivalence(use_mean_centres, use_bandwidths, shapes):
 
 if __name__ == "__main__":
     pytest.main([__file__])
+
+
+@pytest.mark.parametrize("centred", [True, False])
+def test_unsigned_features_with_parallel_edges(centred):
+    # Both downward increments and fractional averages need a floating dtype.
+    n = 3
+    neighbours = np.tile([0, 1, 2], (n, 64))
+    weights = np.full(neighbours.shape, 1 / neighbours.shape[1])
+    edges, flat_weights = convert_knn_to_graph(neighbours, weights)
+    f = np.tile(np.array([[255], [3], [0]], dtype=np.uint8), (1, 40))
+    result = carre_du_champ_graph(f, f, flat_weights, edges, use_mean_centres=centred)
+    expected = carre_du_champ_knn(
+        f.astype(float), f.astype(float), weights, neighbours, use_mean_centres=centred
+    )
+    np.testing.assert_allclose(result, expected)

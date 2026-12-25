@@ -42,7 +42,7 @@ def geodesic_distances_function(dg, index, reg=False, num_subsample=None):
     eps = 1e-10  # floor for small/negative eigenvalues
 
     # Ambient distance
-    data = dg.cache.data_matrix
+    data = dg.triple.data_matrix
     ambient_dist_pointwise = np.linalg.norm(data - data[index], axis=1)
     ambient_dist = dg.function(ambient_dist_pointwise).coeffs
 
@@ -72,12 +72,13 @@ def geodesic_distances_function(dg, index, reg=False, num_subsample=None):
     # Optional: Dirichlet regularisation i.e. 1-Lipschitz on average
     if reg:
         evals, evecs = dg.laplacian(0).spectrum()
-        sqrt_evals = np.sqrt(evals)
-        lap_matrix = np.diag(sqrt_evals) @ evecs.coeffs.T
+        # With G-orthonormal eigenfunctions v_i, the energy of f is ∑ λ_i ⟨v_i, f⟩².
+        sqrt_evals = np.sqrt(np.maximum(evals, 0))
+        lap_matrix = sqrt_evals[:, None] * (evecs.coeffs @ dg.function_space.gram)
         constraints.append(cp.norm(lap_matrix @ intrinsic_coeffs, 2) <= 1.0)
 
     # d(x,x) == 0
-    constraints.append(dg.cache.u[index].T @ v == 0)
+    constraints.append(dg.function_basis[index] @ v == 0)
 
     # Objective:
     objective = cp.Maximize(v[0])

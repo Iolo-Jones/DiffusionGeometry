@@ -2,13 +2,22 @@ from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
-from opt_einsum import contract
 
-from diffusion_geometry.utils.batch_utils import (
-    _flatten_batch_dims,
-    _restore_batch_dims,
+from diffusion_geometry._array import (
+    contract,
+    eigh,
+    eye,
+    indices,
+    is_complex,
+    is_torch,
+    matmul,
+    namespace,
+    on_cpu,
+    to_numpy,
+    zeros,
 )
 
+from .resolvent import ShiftedResolvent
 
 if TYPE_CHECKING:
     from diffusion_geometry.tensors import BaseTensorSpace
@@ -22,6 +31,9 @@ class LinearOperator:
     - Weak form: B(w, v) = ⟨w, L(v)⟩_W
     - Strong form: Strong matrix L(v)
     """
+
+    # NumPy scalars on the left then leave the product to __rmul__.
+    __array_priority__ = 1000
 
     # -------------------------------------------------------------------------
     # Initialization
@@ -54,7 +66,7 @@ class LinearOperator:
     @property
     def shape(self) -> tuple[int, int]:
         """Shape of the operator matrix."""
-        return self.matrix.shape
+        return self.codomain.dim, self.domain.dim
 
     def __array__(self, dtype=None):
         if dtype is None:
@@ -66,14 +78,14 @@ class LinearOperator:
         """The operator matrix in the weak form (bilinear form) relative to the bases."""
         if self._weak is not None:
             return self._weak
-        return contract("ij,jk->ik", self.codomain.gram, self._strong)
+        return matmul(self.codomain.gram, self._strong)
 
     @cached_property
     def matrix(self) -> np.ndarray:
         """The operator matrix in the strong form relative to the bases."""
         if self._strong is not None:
             return self._strong
-        return contract("ij,jk->ik", self.codomain.gram_inv, self._weak)
+        return matmul(self.codomain.gram_inv, self._weak)
 
     @cached_property
     def adjoint(self) -> "LinearOperator":
@@ -89,7 +101,12 @@ class LinearOperator:
         """True if the operator is self-adjoint (L = L*). Only defined for endomorphisms."""
         if self.domain != self.codomain:
             return None
-        return np.allclose(self.weak, self.weak.conj().T, atol=1e-12)
+        # Rounding errors are relative to the largest entry, not to each entry. They come
+        # from the pointwise fields, which can be less precise than the measure.
+        eps = namespace(self.weak).finfo(self.domain.dg.function_basis.dtype).eps
+        rounding = 16 * self.domain.dim * eps * abs(self.weak).max()
+        defect = abs(self.weak - self.weak.conj().T) - 1e-5 * abs(self.weak)
+        return bool(defect.max() <= rounding)
 
     # -------------------------------------------------------------------------
     # Arithmetic
@@ -125,9 +142,7 @@ class LinearOperator:
         return NotImplemented
 
     def __mul__(self, scalar) -> "LinearOperator":
-        if np.isscalar(scalar) or (
-            isinstance(scalar, np.ndarray) and scalar.shape == ()
-        ):
+        if np.isscalar(scalar) or getattr(scalar, "shape", None) == ():
             return LinearOperator(
                 domain=self.domain,
                 codomain=self.codomain,
@@ -153,147 +168,173 @@ class LinearOperator:
         return LinearOperator(
             domain=other.domain,
             codomain=self.codomain,
-            weak_matrix=contract("ij,jk->ik", self.weak, other.matrix),
+            weak_matrix=matmul(self.weak, other.matrix),
         )
 
     # -------------------------------------------------------------------------
     # Spectral Theory
+    #
+    # The columns of Q are orthonormal trials, QᵀGQ = I, for the directions that
+    # the Gram cutoff retains. On these the operator A is the matrix H = Q* M Q,
+    # where M is the weak matrix.
     # -------------------------------------------------------------------------
 
-    def _spectral_decomposition(self) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Compute the eigenvalues and eigenvector coordinates in the orthonormal basis.
-
-        Returns:
-            eigvals: (K,) array of eigenvalues.
-            eigvecs_coords: (K, K) matrix where columns are eigenvectors in the
-                orthonormal basis coordinates.
-        """
+    @cached_property
+    def _reduced(self) -> np.ndarray:
+        """The matrix H = Q* M Q, exactly Hermitian if the operator is self-adjoint."""
         assert (
             self.domain == self.codomain
         ), "Spectral decomposition is defined only for endomorphisms"
+        basis = self.domain.orthonormal_basis
+        reduced = matmul(basis.conj().T, matmul(self.weak, basis))
+        return (reduced + reduced.conj().T) / 2 if self.is_self_adjoint else reduced
 
-        # Use the truncated orthonormal basis of the domain to ensure numerical
-        # stability and exploit self-adjointness.
-        basis = self.domain.orthonormal_basis  # (N, K)
-        if basis.size == 0:
-            return np.zeros(0, dtype=self.matrix.dtype), np.zeros(
-                (0, 0), dtype=self.matrix.dtype
-            )
-
-        # Restricted operator in the orthonormal basis: A = Φ* W Φ
-        # where Φ is the orthonormal basis and W is the weak matrix.
-        # Shape: (K, N) @ (N, N) @ (N, K) -> (K, K)
-        weak_conjugated = contract("nk,nm,ml->kl", basis.conj(), self.weak, basis)
-
+    @cached_property
+    def _eigensystem(self) -> tuple[np.ndarray, np.ndarray]:
+        """Eigenvalues of H and its eigenvectors, one per column."""
+        reduced = self._reduced
         if self.is_self_adjoint:
-            eigvals, eigvecs_coords = np.linalg.eigh(weak_conjugated)
+            return eigh(reduced)
+
+        values, vectors = on_cpu(namespace(reduced).linalg.eig, reduced)
+        if is_complex(values):
+            # Rounding gives repeated real eigenvalues small imaginary parts.
+            rounding = 100 * namespace(values).finfo(values.dtype).eps * abs(values).max()
+            values = values if (abs(values.imag) > rounding).any() else values.real
+        # Conjugate pairs have equal |λ|, so their imaginary parts decide the order.
+        keys = (values.imag, values.real, abs(values)) if is_complex(values) else (values,)
+        order = indices(np.lexsort([to_numpy(key) for key in keys]), values)
+        return values[order], vectors[:, order]
+
+    def _from_reduced(self, reduced) -> "LinearOperator":
+        """The operator Q H Q* G that acts by the given H on the retained directions."""
+        basis, gram = self.domain.orthonormal_basis, self.domain.gram
+        matrix = contract("ik,kl,jl,jm->im", basis, reduced, basis.conj(), gram)
+        return LinearOperator(self.domain, self.codomain, strong_matrix=matrix)
+
+    def _spectral_function(self, function) -> "LinearOperator":
+        """
+        The operator f(A) = V f(Λ) V⁻¹ for the eigenvalues Λ and eigenvectors V of A.
+
+        If A is real then its eigenvalues come in conjugate pairs. We only use
+        functions with f(λ̄) = f̄(λ), so that f(A) is real too.
+        """
+        values, vectors = self._eigensystem
+        if self.is_self_adjoint:
+            inverse = vectors.conj().T
         else:
-            eigvals, eigvecs_coords = np.linalg.eig(weak_conjugated)
-
-        # Sort eigenvalues and eigenvectors
-        if eigvals.ndim == 1 and eigvals.size:
-            if np.iscomplexobj(eigvals):
-                magnitudes = np.abs(eigvals)
-                order = np.lexsort((eigvals.imag, eigvals.real, magnitudes))
-            else:
-                order = np.argsort(eigvals)
-            eigvals = eigvals[order]
-            eigvecs_coords = eigvecs_coords[:, order]
-
-        return np.real_if_close(eigvals), eigvecs_coords
+            inverse = namespace(vectors).linalg.inv(vectors)
+        matrix = matmul(vectors * function(values), inverse)
+        return self._from_reduced(matrix if is_complex(self._reduced) else matrix.real)
 
     def spectrum(self, *, eigvals_only: bool = False):
         """
-        Compute the spectrum of the operator if it is an endomorphism.
+        Solve Mx = λGx for the weak matrix M and Gram matrix G.
+
+        The Gram cutoff first removes directions of nearly zero length.
+        For just the lowest modes of a large sparse operator, see
+        shifted_resolvent.
 
         Parameters
         ----------
         eigvals_only : bool, optional
-            If True, only return the eigenvalues. Default is False.
+            Omit the eigenvectors if True.
 
         Returns
         -------
-        eigvals : ndarray
-            The eigenvalues.
+        eigenvalues : ndarray
+            Shape (k,). Sorted in increasing order, or by |λ| if some are complex.
         eigenvectors : Tensor, optional
-            A batched tensor object containing the eigenvectors as its batch.
+            A batch of k modes in the original domain, one per eigenvalue.
         """
-        eigvals, eigvecs_coords = self._spectral_decomposition()
-
+        eigenvalues, vectors = self._eigensystem
         if eigvals_only:
-            return eigvals
+            return eigenvalues
+        # Tensor batches store the coefficient index last, so each mode becomes a row.
+        modes = matmul(self.domain.orthonormal_basis, vectors).T
+        return eigenvalues, self.domain.wrap(modes if is_torch(modes) else np.real_if_close(modes))
 
-        if eigvals.size == 0:
-            coeff_dim = self.domain.gram.shape[0]
-            empty = np.zeros((0, coeff_dim), dtype=self.matrix.dtype)
-            return eigvals, self.domain.wrap(empty)
+    def shifted_resolvent(self, *, shift: float) -> ShiftedResolvent:
+        """
+        Prepare repeated solves of (A + θI)u = f for this self-adjoint operator A.
 
-        # Project coordinates back to the full coefficient space: V = Φ @ eigvecs_coords
-        # Shape: (N, K) @ (K, K) -> (N, K)
-        eigenvectors = contract("ik,kj->ij", self.domain.orthonormal_basis, eigvecs_coords)
-        eigenvectors = np.real_if_close(eigenvectors.T)
-        return eigvals, self.domain.wrap(eigenvectors)
+        For a Laplacian, constants have zero energy. Adding θ > 0 makes the
+        solve unique even on constants. Their solution is simply f / θ.
+
+        Parameters
+        ----------
+        shift : float
+            Positive θ added to each eigenvalue of A. The sums must be positive.
+
+        Returns
+        -------
+        ShiftedResolvent
+            Call it on a tensor f to obtain u, or use its spectrum method
+            to find the lowest modes of A with the same factorisation.
+        """
+        return ShiftedResolvent(self, shift)
+
+    def harmonic_projection(self, *, tol: float) -> "LinearOperator":
+        """
+        Keep the modes with eigenvalue |λ| ≤ tol of a self-adjoint operator.
+
+        Parameters
+        ----------
+        tol : float
+            Absolute threshold, chosen in a gap above the near-zero cluster.
+            Without a gap, the estimated harmonic dimension may be unstable.
+
+        Returns
+        -------
+        LinearOperator
+            Orthogonal projection in the domain metric. For example, if
+            constants are the only modes retained by tol, applying this
+            operator gives the weighted mean.
+        """
+        if not self.is_self_adjoint:
+            raise ValueError("The harmonic projection requires a self-adjoint operator.")
+        if not 0 <= tol < np.inf:
+            raise ValueError("tol must be finite and nonnegative.")
+        return self._spectral_function(lambda values: abs(values) <= tol)
+
+    def heat_flow(self, time: float) -> "LinearOperator":
+        """
+        Evolve a field by the heat equation ∂ₜu = −Au for a self-adjoint operator A.
+
+        Parameters
+        ----------
+        time : float
+            Elapsed time t ≥ 0. A mode with eigenvalue λ decays by exp(−tλ).
+
+        Returns
+        -------
+        LinearOperator
+            Heat evolution on the retained space. At t = 0 this projects
+            onto that space.
+        """
+        if not self.is_self_adjoint:
+            raise ValueError("The heat flow requires a self-adjoint operator.")
+        if not 0 <= time < np.inf:
+            raise ValueError("time must be finite and nonnegative.")
+        if is_torch(self._reduced) and self._reduced.requires_grad:
+            # exp(−tH) is smooth even where individual eigenvectors of H are undefined.
+            heat = namespace(self._reduced).linalg.matrix_exp(-time * self._reduced)
+            return self._from_reduced(heat)
+        return self._spectral_function(lambda values: namespace(values).exp(-time * values))
 
     def inverse(self, *, rcond: float | None = None) -> "LinearOperator":
-        """Return the spectral pseudo-inverse of the operator."""
-        eigvals, eigvecs_coords = self._spectral_decomposition()
+        """
+        Pseudo-inverse, which sends modes with eigenvalue |λ| ≤ rcond to zero.
 
-        if eigvals.size == 0:
-            return LinearOperator(
-                domain=self.domain,
-                codomain=self.codomain,
-                strong_matrix=np.zeros_like(self.matrix),
-            )
+        By default rcond is the Gram cutoff of the geometry.
+        """
+        cutoff = self.domain.dg.rcond if rcond is None else rcond
 
-        if rcond is None:
-            rcond = getattr(self.domain.dg, "rcond", 0.0)
+        def reciprocal(values):
+            keep = abs(values) > cutoff
+            return keep / namespace(values).where(keep, values, 1)
 
-        mask = np.abs(eigvals) > rcond
-        if not np.any(mask):
-            return LinearOperator(
-                domain=self.domain,
-                codomain=self.codomain,
-                strong_matrix=np.zeros_like(self.matrix),
-            )
-
-        # Compute pseudo-inverse in the orthonormal basis coordinates
-        # Case 1: Self-adjoint (orthonormal eigvecs) -> A⁻¹ = Σ λᵢ⁻¹ vᵢ vᵢ*
-        if self.is_self_adjoint:
-            eigvecs_kept = eigvecs_coords[:, mask]  # (K, K_kept)
-            inv_vals = 1.0 / eigvals[mask]  # (K_kept,)
-            # (K, K_kept) * (K_kept,) @ (K_kept, K) -> (K, K)
-            inv_coords = contract(
-                "ik,jk,k->ij",
-                eigvecs_kept,
-                eigvecs_kept.conj(),
-                inv_vals,
-            )
-        # Case 2: Non-self-adjoint -> A⁻¹ = V Λ⁻¹ V⁻¹
-        else:
-            inv_vals = np.zeros_like(eigvals)
-            inv_vals[mask] = 1.0 / eigvals[mask]
-            # V Λ⁻¹ (K, K)
-            weighted = eigvecs_coords * inv_vals
-            # Matrix V⁻¹ via solving V* X = I
-            eigvecs_inv = np.linalg.solve(
-                eigvecs_coords.T, np.eye(eigvecs_coords.shape[0])
-            ).T
-            inv_coords = contract("ij,jk->ik", weighted, eigvecs_inv)
-
-        # Lift the inverse back to the original coefficient space:
-        # L⁻¹ = Φ @ inv_coords @ Φ* @ G
-        # Shape: (N, K) @ (K, K) @ (K, N) @ (N, N) -> (N, N)
-        basis = self.domain.orthonormal_basis
-        right_lift = contract("ik,ij->kj", basis.conj(), self.domain.gram)
-        strong_inverse = contract("ik,kl,lj->ij", basis, inv_coords, right_lift)
-        strong_inverse = np.real_if_close(strong_inverse)
-
-        return LinearOperator(
-            domain=self.domain,
-            codomain=self.codomain,
-            strong_matrix=strong_inverse,
-        )
+        return self._spectral_function(reciprocal)
 
     # -------------------------------------------------------------------------
     # Application
@@ -322,43 +363,18 @@ class LinearOperator:
             tensor_obj.space == self.domain
         ), f"Input tensor belongs to {tensor_obj.space}, expected {self.domain}."
 
-        coeffs_flat, batch_shape = _flatten_batch_dims(tensor_obj.coeffs)
-        result_flat = contract("bi,oi->bo", coeffs_flat, self.matrix)
-        result = _restore_batch_dims(result_flat, batch_shape)
-        return self.codomain.wrap(result)
+        return self.codomain.wrap(matmul(tensor_obj.coeffs, self.matrix.T))
 
 
 def zero(
-    domain: "BaseTensorSpace",
-    codomain: "BaseTensorSpace" = None,
-    *,
-    dtype=None,
+    domain: "BaseTensorSpace", codomain: "BaseTensorSpace | None" = None
 ) -> LinearOperator:
-    """Return the zero operator from ``domain`` to ``codomain``."""
-
-    if codomain is None:
-        codomain = domain
-    if dtype is None:
-        dtype = np.result_type(domain.gram.dtype, codomain.gram.dtype)
-
-    weak_matrix = np.zeros(
-        (codomain.dim, domain.dim), dtype=dtype
-    )
-    return LinearOperator(domain=domain, codomain=codomain, weak_matrix=weak_matrix)
+    """Return the zero operator from ``domain`` to ``codomain``, by default ``domain``."""
+    codomain = domain if codomain is None else codomain
+    weak = zeros((codomain.dim, domain.dim), domain.dg.function_basis)
+    return LinearOperator(domain, codomain, weak_matrix=weak)
 
 
-def identity(
-    space: "BaseTensorSpace",
-    *,
-    dtype=None,
-) -> LinearOperator:
+def identity(space: "BaseTensorSpace") -> LinearOperator:
     """Return the identity operator on ``space``."""
-
-    if dtype is None:
-        dtype = space.gram.dtype
-
-    strong_matrix = np.eye(space.dim, dtype=dtype)
-    return LinearOperator(domain=space, codomain=space, strong_matrix=strong_matrix)
-
-
-id = identity
+    return LinearOperator(space, space, strong_matrix=eye(space.dim, space.dg.function_basis))

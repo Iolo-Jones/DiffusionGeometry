@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-from opt_einsum import contract
 
 
 def test_gram_matrices_positive_definite(setup_geom):
@@ -19,3 +18,13 @@ def test_gram_matrices_positive_definite(setup_geom):
         G1 = dg.form_space(1).gram
         eigenvals = np.linalg.eigvals(G1)
         assert np.all(eigenvals > -1e-12)  # Should be positive semi-definite
+
+
+def test_degree_cache_preserves_public_keywords(setup_geom):
+    dg = setup_geom
+    assert dg.form_space(degree=1) is dg.form_space(1)
+    assert dg.laplacian(k=0) is dg.laplacian(0)
+    with pytest.raises(TypeError):
+        dg.form_space(k=1)
+    with pytest.raises(TypeError):
+        dg.form_space(1, degree=1)

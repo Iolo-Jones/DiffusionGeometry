@@ -1,7 +1,8 @@
 from .diffusion import (
     carre_du_champ_knn,
+    integrated_energy,
     carre_du_champ_graph,
-    gamma_compound,
+    compound_matrix,
     gamma_02,
     gamma_02_sym,
     knn_graph,
@@ -12,9 +13,7 @@ from .diffusion import (
     compute_eigenfunction_basis,
     MarkovTriple,
     ImmersedMarkovTriple,
-    regularise_bandlimit,
     regularise_diffusion,
-    SymmetricKernelConstructor
 )
 
 from .geometry import (DiffusionGeometry, DiffusionGeometryCache)
@@ -22,8 +21,9 @@ from .geometry import (DiffusionGeometry, DiffusionGeometryCache)
 
 __all__ = [
     "carre_du_champ_knn",
+    "integrated_energy",
     "carre_du_champ_graph",
-    "gamma_compound",
+    "compound_matrix",
     "gamma_02",
     "gamma_02_sym",
     "knn_graph",
@@ -34,9 +34,7 @@ __all__ = [
     "compute_eigenfunction_basis",
     "MarkovTriple",
     "ImmersedMarkovTriple",
-    "regularise_bandlimit",
     "regularise_diffusion",
-    "SymmetricKernelConstructor",
     "DiffusionGeometry",
     "DiffusionGeometryCache"
 ]

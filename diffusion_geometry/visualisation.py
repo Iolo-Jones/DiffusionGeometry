@@ -1,13 +1,9 @@
 from __future__ import annotations
 import numpy as np
-from opt_einsum import contract
 import plotly
 import plotly.graph_objects as go
 import plotly.figure_factory as ff
 from sklearn.neighbors import NearestNeighbors
-
-import re
-import inspect
 
 
 DEFAULT_COLORSCALE = ["#166dde", "#d3d3d3", "#e32636"]
@@ -110,9 +106,6 @@ def plot_scatter_3d(
     Points are depth-sorted by distance from camera (furthest first)
     to ensure consistent rendering order.
     """
-    import numpy as np
-    import plotly.graph_objects as go
-
     points = np.asarray(points, float)
     if points.shape[1] != 3:
         raise ValueError("points must be (n,3)")
@@ -477,29 +470,20 @@ def hodge_star_2_form(omega, orientation: int = +1) -> np.ndarray:
     """
     if omega.ndim != 3:
         raise ValueError("omega must have shape (n, d, d)")
-    n, d, _ = omega.shape
+    d = omega.shape[1]
 
     if orientation not in (+1, -1):
         raise ValueError("orientation must be +1 or -1")
 
-    # --- 2D case: *ω is a scalar function ---
+    # Remove any symmetric part left by rounding.
+    omega = orientation * (omega - omega.swapaxes(1, 2)) / 2
     if d == 2:
-        # (*ω) = (1/2) ε^{ij} ω_ij = ω_12 for ε^{12}=+1
-        star = -orientation * 0.5 * (omega[:, 0, 1] - omega[:, 1, 0])
-        return star  # (n,)
-
-    # --- 3D case: *ω is an axial vector field ---
-    elif d == 3:
-        eps = np.zeros((3, 3, 3), dtype=omega.dtype)
-        # Levi-Civita symbol (right-handed)
-        eps[0, 1, 2] = eps[1, 2, 0] = eps[2, 0, 1] = +1
-        eps[0, 2, 1] = eps[2, 1, 0] = eps[1, 0, 2] = -1
-        # v^i = (1/2) ε^{ijk} ω_{jk}
-        star = -orientation * 0.5 * contract("ijk,njk->ni", eps, omega)
-        return star  # (n,3)
-
-    else:
-        raise ValueError("Only 2D and 3D cases are supported for 2-forms.")
+        # *(dx ∧ dy) = 1
+        return omega[:, 0, 1]
+    if d == 3:
+        # *(dy ∧ dz) = dx, *(dz ∧ dx) = dy, *(dx ∧ dy) = dz
+        return np.stack([omega[:, 1, 2], omega[:, 2, 0], omega[:, 0, 1]], axis=1)
+    raise ValueError("Only 2D and 3D cases are supported for 2-forms.")
 
 
 def plot_2form_2d(
@@ -514,6 +498,9 @@ def plot_2form_2d(
     """
     Visualise 2-forms in 2D as filled circles centered at `points`,
     with no outlines.
+
+    Positive multiples of dx ∧ dy, such as dα for an anticlockwise vortex α,
+    take the upper end of the colorscale (red). Negative ones take the lower (blue).
     """
     points = np.asarray(points, float)
     matrices = np.asarray(matrices, float)
@@ -530,29 +517,29 @@ def plot_2form_2d(
         amax = 1.0
 
     t = 0.5 + 0.5 * (star / amax)
-    r_scale = np.abs(star) / amax if magnitude_scaling else 1.0
+    r_scale = np.abs(star) / amax if magnitude_scaling else np.ones_like(star)
     radii = radius * r_scale
 
     # --- Circle geometry ---
     theta = np.linspace(0, 2 * np.pi, int(max(3, n_circle)), endpoint=False)
     unit_circle = np.stack([np.cos(theta), np.sin(theta)], axis=1)
 
-    fig = go.Figure()
-    for p, rad, ti in zip(points, radii, t):
-        circle = p + rad * unit_circle
-        fill_col = plotly.colors.sample_colorscale(colorscale, [ti])[0]
-        fig.add_trace(
-            go.Scatter(
-                x=circle[:, 0],
-                y=circle[:, 1],
-                mode="lines",
-                fill="toself",
-                line=dict(color="rgba(0,0,0,1)", width=0.0),  # no outline
-                fillcolor=fill_col,
-                opacity=float(opacity),
-                showlegend=False,
-            )
+    # Each circle has its own colour, so it needs its own trace.
+    circles = points[:, None] + radii[:, None, None] * unit_circle  # (n, n_circle, 2)
+    colours = plotly.colors.sample_colorscale(colorscale, list(t))
+    fig = go.Figure([
+        go.Scatter(
+            x=circle[:, 0],
+            y=circle[:, 1],
+            mode="lines",
+            fill="toself",
+            line=dict(color="rgba(0,0,0,1)", width=0.0),  # no outline
+            fillcolor=colour,
+            opacity=float(opacity),
+            showlegend=False,
         )
+        for circle, colour in zip(circles, colours)
+    ])
 
     clean_fig(fig)
     return fig
@@ -572,6 +559,8 @@ def plot_2form_3d(
     Each vector defines:
         • +offset disk (positive side)
         • -offset disk (negative side)
+    The positive side is the one from which the form turns anticlockwise. Seen
+    from +z, dx ∧ dy has the same colour as in plot_2form_2d.
     Colour is taken from the colorscale according to |v|/max|v|:
         smallest → middle colour, largest → extreme ends (blue/red).
 
@@ -629,14 +618,13 @@ def plot_2form_3d(
     front = np.concatenate([points[:, None, :] + offset_vec, rim + offset_vec], axis=1)
     back = np.concatenate([points[:, None, :] - offset_vec, rim - offset_vec], axis=1)
 
-    # === triangulation indices (same for all disks) ===
+    # === triangulation (same for all disks): centre, rim vertex, next rim vertex ===
     n_vert = n_circle + 1
-    I, J, K = [], [], []
-    for b in np.arange(0, n * n_vert, n_vert):
-        ring = np.arange(b + 1, b + n_circle + 1)
-        I.extend(np.repeat(b, n_circle))
-        J.extend(ring)
-        K.extend(np.roll(ring, -1))
+    centres = n_vert * np.arange(n)[:, None]
+    ring = 1 + np.arange(n_circle)
+    I = np.repeat(centres, n_circle)
+    J = (centres + ring).ravel()
+    K = (centres + np.roll(ring, -1)).ravel()
 
     # === colour intensity along colourscale ===
     # map |v|/max|v| -> [0.5,1] for front, [0,0.5] for back
@@ -683,11 +671,10 @@ def plot_3form_3d(
 ):
     """
     Visualise 3-forms in 3D as variable-size/colour markers using plot_scatter_3d.
+    Positive multiples of dx ∧ dy ∧ dz take the upper end of the colorscale (red).
     Points are ordered by distance from the camera (furthest first) to ensure
     correct rendering order.
     """
-    import numpy as np
-
     points = np.asarray(points, float)
     if points.ndim != 2 or points.shape[1] != 3:
         raise ValueError("points must have shape (n,3)")
@@ -697,7 +684,7 @@ def plot_3form_3d(
         raise ValueError("tensors must have shape (n,3,3,3)")
 
     # Extract scalar component ω_{012}
-    values = -tensors[:, 0, 1, 2]
+    values = tensors[:, 0, 1, 2]
     colour = values
 
     # Determine sizes
@@ -751,248 +738,6 @@ def plot_3form_3d(
     return fig
 
 
-def plot_ellipsoids(
-    points,
-    tensors,
-    scale=1.0,
-    n_theta=24,
-    n_phi=24,
-    magnitude_scaling=True,
-    line_color="black",
-    line_width=0.0,
-):
-    """
-    Plot symmetric (0,2)-tensors as filled ellipses (2D) or ellipsoids (3D).
-
-    Parameters
-    ----------
-    points : (n,d)
-        Centres of the tensors (2D or 3D).
-    tensors : (n,d,d)
-        Symmetric matrices representing the (0,2)-tensors in ambient coords.
-    scale : float
-        Global scaling for all ellipsoids.
-    n_theta, n_phi : int
-        Sampling resolution for the ellipsoid mesh.
-    colorscale : list
-        Plotly-style diverging colorscale [[0, color1], [0.5, mid], [1, color2]].
-    magnitude_scaling : bool
-        Scale axis lengths by the eigenvalue magnitudes.
-    line_color : str
-        Outline colour for 2D ellipses.
-    line_width : float
-        Outline width for 2D ellipses.
-
-    Returns
-    -------
-    fig : go.Figure
-        Plotly figure showing the ellipses/ellipsoids.
-    """
-    points = np.asarray(points, float)
-    tensors = np.asarray(tensors, float)
-    n, d = tensors.shape[:2]
-    if d not in (2, 3):
-        raise ValueError("Only 2D or 3D tensors are supported.")
-
-    # --- Eigen-decomposition ---
-    eigvals, eigvecs = np.linalg.eigh(tensors)  # (n,d), (n,d,d)
-    magnitudes = np.linalg.norm(eigvals, axis=1) ** 0.5
-    max_mag = np.max(magnitudes) if np.any(magnitudes) else 1.0
-    frac = 0.7 * magnitudes / max_mag
-
-    if d == 2:
-        # --- 2D Ellipses ---
-        theta = np.linspace(0, 2 * np.pi, n_theta)
-        unit_circle = np.stack([np.cos(theta), np.sin(theta)], axis=1)  # (n_theta,2)
-
-        fig = go.Figure()
-        for p, V, E, s in zip(points, eigvecs, eigvals, frac):
-            radii = scale * np.sqrt(np.abs(E))
-            if magnitude_scaling:
-                radii *= s
-            ellipse = (unit_circle * radii) @ V.T + p
-            fig.add_trace(
-                go.Scatter(
-                    x=ellipse[:, 0],
-                    y=ellipse[:, 1],
-                    mode="lines",
-                    fill="toself",
-                    line=dict(color=line_color, width=line_width),
-                    fillcolor=line_color,
-                    opacity=s,
-                    showlegend=False,
-                )
-            )
-
-        clean_fig(fig)
-        return fig
-
-    else:
-        # --- 3D Ellipsoids ---
-        theta = np.linspace(0, np.pi, n_theta)
-        phi = np.linspace(0, 2 * np.pi, n_phi)
-        st, ct = np.sin(theta), np.cos(theta)
-        sp, cp = np.sin(phi), np.cos(phi)
-        Xs = np.outer(st, cp)
-        Ys = np.outer(st, sp)
-        Zs = np.outer(ct, np.ones_like(phi))
-
-        I, J, K = [], [], []
-        for i in range(n_theta - 1):
-            for j in range(n_phi - 1):
-                base = i * n_phi + j
-                I.append(base)
-                J.append(base + 1)
-                K.append(base + n_phi)
-                I.append(base + 1)
-                J.append(base + n_phi + 1)
-                K.append(base + n_phi)
-
-        fig = go.Figure()
-        for p, V, E, s in zip(points, eigvecs, eigvals, frac):
-            radii = scale * np.sqrt(np.abs(E))
-            if magnitude_scaling:
-                radii *= s
-            ellipsoid = np.stack([Xs, Ys, Zs], axis=-1) @ np.diag(radii) @ V.T + p
-            X, Y, Z = (
-                ellipsoid[..., 0].ravel(),
-                ellipsoid[..., 1].ravel(),
-                ellipsoid[..., 2].ravel(),
-            )
-
-            fig.add_trace(
-                go.Mesh3d(
-                    x=X,
-                    y=Y,
-                    z=Z,
-                    i=I,
-                    j=J,
-                    k=K,
-                    color=line_color,
-                    opacity=s,
-                    flatshading=True,
-                    lighting=dict(diffuse=0.9, specular=0.3),
-                    showscale=False,
-                )
-            )
-
-        clean_fig(fig)
-        return fig
-
-
-def plot_hessian_eig_lines(
-    points,
-    vecs_ambient,
-    vals,
-    colorscale=[[0, "#166dde"], [0.5, "lightgray"], [1, "#e32636"]],
-    scale=1.0,
-    line_width=2,
-    opacity=0.9,
-):
-    """
-    Plot bidirectional lines along Hessian eigenvectors in R^3,
-    with per-point variable opacity.
-
-    Parameters
-    ----------
-    points : (n,3)
-        Base coordinates.
-    vecs_ambient : (n,3,2)
-        Ambient-space eigenvectors at each point (each column one direction).
-    vals : (n,2)
-        Eigenvalues corresponding to vecs_ambient.
-    colorscale : list
-        Plotly colorscale for signed eigenvalues.
-    scale : float
-        Global scaling factor for line length.
-    line_width : float
-        Width of the lines.
-    opacity : float or (n,)
-        Either a single float (uniform opacity) or an array of length n
-        giving per-point opacity weights.
-    """
-    points = np.asarray(points)
-    n = points.shape[0]
-
-    # Ensure opacity is broadcastable to length n
-    if np.isscalar(opacity):
-        opacity_array = np.full(n, float(opacity))
-    else:
-        opacity_array = np.asarray(opacity, dtype=float)
-        if opacity_array.shape != (n,):
-            raise ValueError(
-                f"opacity must be scalar or length {n}, got {opacity_array.shape}"
-            )
-
-    x_all, y_all, z_all, c_all, a_all = [], [], [], [], []
-
-    for i in range(2):  # two eigenvectors per point
-        dirs = vecs_ambient[:, :, i]
-        mags = np.abs(vals[:, i]) * scale
-        colors = vals[:, i]
-
-        for sign in [+1, -1]:
-            start = points
-            end = points + sign * dirs * mags[:, None]
-
-            # NaN-separated line segments
-            x = np.column_stack((start[:, 0], end[:, 0], np.full(n, np.nan))).ravel()
-            y = np.column_stack((start[:, 1], end[:, 1], np.full(n, np.nan))).ravel()
-            z = np.column_stack((start[:, 2], end[:, 2], np.full(n, np.nan))).ravel()
-            c = np.column_stack((colors, colors, np.full(n, np.nan))).ravel()
-            a = np.column_stack(
-                (opacity_array, opacity_array, np.full(n, np.nan))
-            ).ravel()
-
-            x_all.append(x)
-            y_all.append(y)
-            z_all.append(z)
-            c_all.append(c)
-            a_all.append(a)
-
-    x_all = np.concatenate(x_all)
-    y_all = np.concatenate(y_all)
-    z_all = np.concatenate(z_all)
-    c_all = np.concatenate(c_all)
-    a_all = np.concatenate(a_all)
-
-    # Convert opacity array into RGBA values
-    from matplotlib import cm, colors
-
-    cmap = colors.LinearSegmentedColormap.from_list(
-        "custom", [c for _, c in colorscale]
-    )
-    norm = colors.Normalize(vmin=np.nanmin(vals), vmax=np.nanmax(vals))
-    rgba = cmap(norm(c_all))
-    rgba[:, 3] = a_all  # replace alpha channel with pointwise opacity
-    rgba_hex = [colors.to_hex(rgba[i]) for i in range(len(rgba))]
-
-    fig = go.Figure(
-        [
-            go.Scatter3d(
-                x=x_all,
-                y=y_all,
-                z=z_all,
-                mode="lines",
-                line=dict(
-                    width=line_width,
-                    color=rgba_hex,
-                ),
-                hoverinfo="none",
-                connectgaps=False,
-            ),
-        ]
-    )
-
-    fig.update_layout(
-        scene=dict(aspectmode="data"),
-        showlegend=False,
-        margin=dict(l=0, r=0, t=0, b=0),
-    )
-    clean_fig(fig)
-    return fig
-
-
 def clean_fig(fig):
     """
     Completely clean 2D and 3D Plotly figures:
@@ -1042,7 +787,6 @@ def clean_fig(fig):
     # # --- Enforce 1:1 aspect ratio for each 2D subplot ---
     for i, xk in enumerate(x_axes, start=1):
         suffix = "" if i == 1 else str(i)
-        yref = f"y{suffix}"
         if f"yaxis{suffix}" in fig.layout:
             fig.layout[f"yaxis{suffix}"].update(scaleanchor=f"x{suffix}", scaleratio=1)
 
@@ -1077,42 +821,6 @@ def clean_fig(fig):
                 aspectmode="data",
             )
 
-    return fig
-
-
-def plot_heatmap_2d(X, Y, Z, colorscale=None):
-    """
-    Plot a smooth 2D heatmap for scalar function values on a grid.
-    X, Y, Z : 2D arrays (same shape)
-    """
-    if colorscale is None:
-        colorscale = DEFAULT_COLORSCALE
-
-    fig = go.Figure()
-    fig.add_trace(
-        go.Heatmap(
-            x=X[0, :],
-            y=Y[:, 0],
-            z=Z,
-            colorscale=colorscale,
-            zmin=-np.nanmax(np.abs(Z)),
-            zmax=np.nanmax(np.abs(Z)),
-            showscale=False,
-        )
-    )
-    fig.update_layout(
-        xaxis=dict(showgrid=False, showticklabels=False, zeroline=False),
-        yaxis=dict(
-            showgrid=False,
-            showticklabels=False,
-            zeroline=False,
-            scaleanchor="x",
-            scaleratio=1,
-        ),
-        plot_bgcolor="white",
-        paper_bgcolor="white",
-        margin=dict(l=0, r=0, t=0, b=0),
-    )
     return fig
 
 
@@ -1197,121 +905,6 @@ def _project_points(
     else:
         ndc = clip[:, :3]
     return ndc[:, :2]
-
-
-def overpic_labels(
-    fig,
-    label_function,
-    *,
-    stretch_x=1.0,
-    stretch_y=1.0,
-    offset_x=0.0,
-    offset_y=0.0,
-    tol=1e-6,
-    include_2d=True,
-    include_3d=True,
-    return_strings=False,
-):
-    """
-    Emit Overpic \\put(...) labels centred on each subplot/scene in a Plotly figure.
-
-    Works for 2D (xaxis*/yaxis*) and 3D (scene*) subplots.
-    """
-
-    # --- Figure size → Overpic %
-    fig_w = fig.layout.width or 1000
-    fig_h = fig.layout.height or 800
-    if fig_w >= fig_h:
-        horiz_span = 100.0
-        vert_span = 100.0 * (fig_h / fig_w)
-    else:
-        vert_span = 100.0
-        horiz_span = 100.0 * (fig_w / fig_h)
-
-    panels = []
-    layout_dict = fig.layout.to_plotly_json()  # <-- safe dict view
-
-    # --- 2D domains (xaxisN/yaxisN pairs)
-    if include_2d:
-        x_domains, y_domains = {}, {}
-        for k, v in layout_dict.items():
-            if not isinstance(v, dict):
-                continue
-            if k.startswith("xaxis"):
-                m = re.match(r"xaxis(\d*)$", k)
-                idx = int(m.group(1)) if m and m.group(1) else 1
-                dom = v.get("domain")
-                if dom:
-                    x_domains[idx] = tuple(dom)
-            elif k.startswith("yaxis"):
-                m = re.match(r"yaxis(\d*)$", k)
-                idx = int(m.group(1)) if m and m.group(1) else 1
-                dom = v.get("domain")
-                if dom:
-                    y_domains[idx] = tuple(dom)
-        for idx in sorted(set(x_domains) & set(y_domains)):
-            x0, x1 = x_domains[idx]
-            y0, y1 = y_domains[idx]
-            panels.append(
-                dict(
-                    kind="2d",
-                    key=f"xaxis{'' if idx==1 else idx}",
-                    cx=0.5 * (x0 + x1),
-                    cy=0.5 * (y0 + y1),
-                )
-            )
-
-    # --- 3D scenes
-    if include_3d:
-        for k, v in layout_dict.items():
-            if not (k.startswith("scene") and isinstance(v, dict)):
-                continue
-            dom = v.get("domain")
-            if dom and "x" in dom and "y" in dom:
-                x0, x1 = dom["x"]
-                y0, y1 = dom["y"]
-                panels.append(
-                    dict(kind="3d", key=k, cx=0.5 * (x0 + x1), cy=0.5 * (y0 + y1))
-                )
-
-    if not panels:
-        raise ValueError("No subplot or scene domains found in figure layout.")
-
-    # --- Group into rows/cols by centre positions
-    panels.sort(key=lambda p: (-p["cy"], p["cx"]))
-    rows = []
-    for p in panels:
-        for row in rows:
-            if abs(row[0]["cy"] - p["cy"]) < tol:
-                row.append(p)
-                break
-        else:
-            rows.append([p])
-    for row in rows:
-        row.sort(key=lambda p: p["cx"])
-
-    ordered = []
-    for r, row in enumerate(rows, start=1):
-        for c, p in enumerate(row, start=1):
-            p["row"], p["col"] = r, c
-            ordered.append(p)
-
-    wants_two_args = len(inspect.signature(label_function).parameters) >= 2
-    out = []
-    for k, p in enumerate(ordered, start=1):
-        xc = 0.5 + (p["cx"] - 0.5) * stretch_x
-        yc = 0.5 + (p["cy"] - 0.5) * stretch_y
-        x_pct = xc * horiz_span - offset_x
-        y_pct = yc * vert_span - offset_y
-        label = (
-            label_function(p["row"], p["col"]) if wants_two_args else label_function(k)
-        )
-        out.append(f"\\put({x_pct:.1f},{y_pct:.1f}){{\\makebox(0,0)[c]{{{label}}}}}")
-
-    if return_strings:
-        return out
-    for s in out:
-        print(s)
 
 
 def plot_tangent_planes_3d(tangent_bundle, data_input, angle=(3, 3, 4), zoom=None):

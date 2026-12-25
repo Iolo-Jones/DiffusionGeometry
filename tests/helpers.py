@@ -1,5 +1,4 @@
 import numpy as np
-from scipy.special import comb
 
 SAMPLE_COUNT = 20
 

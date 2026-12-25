@@ -9,7 +9,6 @@ from diffusion_geometry.operators import (
     identity,
     zero,
 )
-from diffusion_geometry.tensors import BaseTensorSpace
 
 
 def test_block_operator_construction(setup_geom):
