@@ -168,7 +168,7 @@ so this compares cost and not accuracy. The points sample the same torus as abov
 - Ripser and GUDHI use one core whatever they are given.
 - Times are the fastest of several runs. DG on CPUs had five rounds up to 100,000 points and
   three beyond. Alpha complexes had one run beyond 100,000 points. One GPU had ten runs up to
-  1,000,000 points, and two GPUs had five. All had at least three beyond.
+  1,000,000 points, and several GPUs had five. All had at least three beyond.
 - CPU runs used an AMD EPYC 9654 node, and GPU runs three nodes with NVIDIA A10s and eight CPU
   threads. Other jobs shared all of these.
 
@@ -264,12 +264,12 @@ to H₂:
 
 | Points | Eigenfunctions, 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 | Polynomials, 1 A10 | 2 A10s | 4 A10s | Speed-up on 4 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 10,000 | 0.082 | 0.099 | – | – | 0.042 | 0.045 | – | – |
-| 100,000 | 0.86 | 0.73 | – | – | 0.34 | 0.36 | – | – |
-| 1,000,000 | 19.1 | 13.1 | – | – | 6.6 | 5.3 | – | – |
-| 2,000,000 | 44 | 29 | 27 | 1.6 | 13.3 | 10.2 | 10.2 | 1.3 |
-| 5,000,000 | 139 | 88 | 66 | 2.1 | 34 | 26 | 24 | 1.4 |
-| 10,000,000 | 336 | 203 | 142 | 2.4 | 68 | 52 | 50 | 1.4 |
+| 10,000 | 0.082 | 0.099 | 0.13 | 0.6 | 0.042 | 0.045 | 0.048 | 0.9 |
+| 100,000 | 0.86 | 0.73 | 0.77 | 1.1 | 0.34 | 0.36 | 0.39 | 0.9 |
+| 1,000,000 | 19.1 | 13.1 | 10.4 | 1.8 | 6.6 | 5.3 | 4.6 | 1.4 |
+| 2,000,000 | 44 | 29 | 19.7 | 2.2 | 13.3 | 10.2 | 7.7 | 1.7 |
+| 5,000,000 | 139 | 88 | 57 | 2.4 | 34 | 26 | 19.6 | 1.7 |
+| 10,000,000 | 336 | 203 | 129 | 2.6 | 68 | 52 | 40 | 1.7 |
 
 - **The time follows a power law from about 1,000,000 points.** With polynomials it grows
   like n. With eigenfunctions it grew like n^1.25 on one GPU, from there to 10,000,000. The
@@ -277,14 +277,13 @@ to H₂:
   about √n of them. The rest grows like n.
 - **The products share out almost perfectly.** On one GPU they took about 60% of the time for
   1,000,000 points and 80% for 10,000,000, or 268 s. Halving and quartering these alone
-  would give 202 s and 135 s, and we measured 203 s and 142 s. So the speed-up should keep
-  growing with n.
-- **Polynomials gain little.** The neighbour search uses the CPU, and takes a third of their
-  time on one GPU and nearly half on four.
+  would give 202 s and 135 s, and we measured 203 s and 129 s. So the speed-up should keep
+  growing with n. The node was quiet for these runs on four GPUs. When it was busy they
+  took 142 s, and 50 s instead of 40 s with polynomials.
+- **Polynomials gain less.** The neighbour search uses the CPU, and takes a third of their
+  time on one GPU and more on several.
 - **Small problems lose.** The GPUs must wait for each other after each product. Each
   GPU then reads some rows from the others, 2% to 4% of them all for 100,000 points.
-- Four GPUs start at 2,000,000 points here, because other work on the node disturbed the
-  smaller runs.
 
 ### Is float32 accurate enough?
 
